@@ -3,6 +3,9 @@ plugins {
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
 }
+kotlin {
+    jvmToolchain(21)
+}
 android {
     namespace = "id.litebrowser"
     compileSdk = 36
