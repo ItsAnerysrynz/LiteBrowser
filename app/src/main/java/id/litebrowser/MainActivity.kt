@@ -54,6 +54,7 @@ class MainActivity : ComponentActivity() {
     external fun nativeRender(html: String, width: Int, height: Int): Bitmap
     external fun nativeHasJavaScript(): Boolean
     external fun nativeEvaluateJavaScript(source: String): String
+    external fun nativeEvaluateJavaScriptForHtml(html: String, source: String): String
     external fun nativeCopyBitmapPixels(bitmap: Bitmap, output: IntArray): Int
     companion object { init { System.loadLibrary("liteengine") } }
 
@@ -111,11 +112,12 @@ private fun BrowserScreen(extract: (String) -> String, render: (String, Int, Int
     var pageTitle by remember { mutableStateOf(home.title) }
     var pageText by remember { mutableStateOf(home.subtitle) }
     var pageBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    var pageHtml by remember { mutableStateOf("") }
     var pageImages by remember { mutableStateOf<List<Bitmap>>(emptyList()) }
     var loading by remember { mutableStateOf(false) }
     var currentUrl by remember { mutableStateOf("") }
-    var history by remember { mutableStateOf(prefs.getStringSet("history", emptySet())?.toList()?.reversed() ?: emptyList()) }
-    var bookmarks by remember { mutableStateOf(prefs.getStringSet("bookmarks", emptySet())?.toList()?.sorted() ?: emptyList()) }
+    var history by remember { mutableStateOf<List<String>>(prefs.getStringSet("history", emptySet())?.toList()?.reversed() ?: emptyList()) }
+    var bookmarks by remember { mutableStateOf<List<String>>(prefs.getStringSet("bookmarks", emptySet())?.toList()?.sorted() ?: emptyList()) }
     var downloadEntries by remember { mutableStateOf(emptyList<DownloadEntry>()) }
     var incognito by remember { mutableStateOf(false) }
     var dialog by remember { mutableStateOf("") }
@@ -127,7 +129,7 @@ private fun BrowserScreen(extract: (String) -> String, render: (String, Int, Int
     fun saveBookmarks(items: List<String>) { bookmarks = items; prefs.edit().putStringSet("bookmarks", items.toSet()).apply() }
     fun addTab() {
         val tab = TabState(nextId++); tabs = tabs + tab; activeId = tab.id
-        currentUrl = ""; address = ""; pageTitle = home.title; pageText = home.subtitle; pageBitmap = null; pageImages = emptyList()
+        currentUrl = ""; address = ""; pageTitle = home.title; pageText = home.subtitle; pageBitmap = null; pageHtml = ""; pageImages = emptyList()
     }
     fun navigate(raw: String, addToHistory: Boolean = true) {
         val input = raw.trim(); if (input.isBlank()) return
@@ -147,20 +149,18 @@ private fun BrowserScreen(extract: (String) -> String, render: (String, Int, Int
                     finally { conn.disconnect() }
                 }
                 val text = withContext(Dispatchers.Default) { runCatching { extract(html) }.getOrNull().orEmpty().ifBlank { "No readable text found." } }
-                val bitmap = withContext(Dispatchers.Default) { runCatching { render(html, context.resources.displayMetrics.widthPixels.coerceIn(320, 2048), 1600) }.getOrNull() }
-                val images = withContext(Dispatchers.IO) { loadPageImages(html, target) }
                 val title = Regex("(?is)<title[^>]*>(.*?)</title>").find(html)?.groupValues?.get(1)?.trim()?.take(180) ?: target
-                currentUrl = target; pageTitle = title; pageText = text; pageBitmap = bitmap; pageImages = images
+                currentUrl = target; pageTitle = title; pageText = text; pageBitmap = null; pageHtml = html; pageImages = emptyList()
                 tabs = tabs.map { if (it.id == activeId) it.copy(url = target, title = title, text = text) else it }
                 if (addToHistory && !incognito) saveHistory((listOf(target) + history.filterNot { it == target }).take(500))
             } catch (_: Exception) {
-                pageBitmap = null; pageImages = emptyList(); pageTitle = "Unable to load page"; pageText = "Check your connection or URL, then try again.\n\n$target"
+                pageBitmap = null; pageHtml = ""; pageImages = emptyList(); pageTitle = "Unable to load page"; pageText = "Check your connection or URL, then try again.\n\n$target"
             } finally { loading = false }
         }
     }
     fun selectTab(tab: TabState) {
         activeId = tab.id; currentUrl = tab.url; address = tab.url; pageTitle = tab.title; pageText = tab.text
-        pageBitmap = null; pageImages = emptyList()
+        pageBitmap = null; pageHtml = ""; pageImages = emptyList()
         if (tab.url.isNotBlank()) navigate(tab.url, false) else { pageTitle = home.title; pageText = home.subtitle }
     }
     fun refreshDownloads() {
@@ -243,11 +243,37 @@ private fun BrowserScreen(extract: (String) -> String, render: (String, Int, Int
                 }
             } else {
                 Text(pageTitle, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, modifier = Modifier.padding(vertical = 8.dp))
-                Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())) {
-                    val bitmap = pageBitmap
-                    if (bitmap != null) Image(bitmap.asImageBitmap(), pageTitle, Modifier.fillMaxWidth().aspectRatio(bitmap.width.toFloat() / bitmap.height.toFloat()), contentScale = ContentScale.FillBounds)
-                    else Text(pageText)
-                    pageImages.forEach { image -> Spacer(Modifier.height(8.dp)); Image(image.asImageBitmap(), null, Modifier.fillMaxWidth().heightIn(max = 320.dp), contentScale = ContentScale.Fit) }
+                val density = androidx.compose.ui.platform.LocalDensity.current
+                BoxWithConstraints(
+                    modifier = Modifier.weight(1f).fillMaxWidth()
+                ) {
+                    val viewportWidth = with(density) { maxWidth.roundToPx().coerceAtLeast(1) }
+                    val viewportHeight = 8192
+                    val renderedPage by produceState<Bitmap?>(
+                        initialValue = null,
+                        key1 = pageHtml,
+                        key2 = viewportWidth
+                    ) {
+                        value = if (pageHtml.isBlank()) null else withContext(Dispatchers.Default) {
+                            runCatching { render(pageHtml, viewportWidth, viewportHeight) }.getOrNull()
+                        }
+                    }
+                    val scrollState = rememberScrollState()
+                    if (renderedPage != null) {
+                        val imageHeight = with(density) {
+                            (renderedPage!!.height.toFloat() / density.density).dp
+                        }
+                        Column(Modifier.fillMaxSize().verticalScroll(scrollState)) {
+                            Image(
+                                bitmap = renderedPage!!.asImageBitmap(),
+                                contentDescription = "Rendered webpage",
+                                contentScale = ContentScale.FillBounds,
+                                modifier = Modifier.fillMaxWidth().height(imageHeight)
+                            )
+                        }
+                    } else if (pageHtml.isNotBlank()) {
+                        Text("Unable to render this page with the native engine.", modifier = Modifier.padding(16.dp))
+                    }
                 }
             }
         }

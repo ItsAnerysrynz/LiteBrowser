@@ -12,7 +12,7 @@ static int ci_eq(const char *a,const char *b) {
 }
 static Node *node_new(const char *tag) {
     Node *n=(Node*)calloc(1,sizeof(Node)); if(!n)return NULL;
-    n->tag=strdup(tag?tag:""); n->color=0xff202124; n->background=0x00000000; n->font_size=16; return n;
+    n->tag=strdup(tag?tag:""); n->color=0xff202124; n->background=0x00000000; n->font_size=16; n->scale_x=100; n->scale_y=100; return n;
 }
 static void add_child(Node *p,Node *c){ c->parent=p; if(p->last)p->last->next=c; else p->first=c; p->last=c; }
 static char *attr_value(const char *s,const char *key) {
@@ -26,6 +26,43 @@ static char *attr_value(const char *s,const char *key) {
         } else if(al==k&&strncasecmp(a,key,k)==0)return strdup("");
     } return NULL;
 }
+
+static void parse_attributes(Node *n, const char *s) {
+    while (*s && *s != '>') {
+        while (isspace((unsigned char)*s) || *s == '/') s++;
+        if (!*s || *s == '>') break;
+        const char *a = s;
+        while (*s && !isspace((unsigned char)*s) && *s != '=' && *s != '>' && *s != '/') s++;
+        size_t len = (size_t)(s - a);
+        if (!len) { s++; continue; }
+        char *name = dup_range(a, len);
+        while (isspace((unsigned char)*s)) s++;
+        char *value = NULL;
+        if (*s == '=') {
+            s++;
+            while (isspace((unsigned char)*s)) s++;
+            char quote = 0;
+            if (*s == '"' || *s == '\'') quote = *s++;
+            const char *v = s;
+            if (quote) { while (*s && *s != quote) s++; }
+            else { while (*s && !isspace((unsigned char)*s) && *s != '>') s++; }
+            value = dup_range(v, (size_t)(s - v));
+            if (quote && *s) s++;
+        } else {
+            value = strdup("");
+        }
+        if (name && value) {
+            LiteAttr *at = (LiteAttr*)calloc(1, sizeof(LiteAttr));
+            if (at) {
+                at->name = name; at->value = value;
+                LiteAttr **tail = &n->attributes;
+                while (*tail) tail = &(*tail)->next;
+                *tail = at;
+            } else { free(name); free(value); }
+        } else { free(name); free(value); }
+    }
+}
+
 static int is_void(const char *t){return ci_eq(t,"img")||ci_eq(t,"br")||ci_eq(t,"hr")||ci_eq(t,"meta")||ci_eq(t,"link")||ci_eq(t,"input")||ci_eq(t,"area")||ci_eq(t,"source")||ci_eq(t,"wbr");}
 Node *dom_parse(const char *html) {
     Node *root=node_new("document"), *cur=root; const char *p=html;
@@ -47,6 +84,7 @@ Node *dom_parse(const char *html) {
             char *tag=dup_range(ts,(size_t)(q-ts)); Node *n=node_new(tag); free(tag);
             n->id=attr_value(q,"id"); n->cls=attr_value(q,"class"); n->style=attr_value(q,"style");
             n->src=attr_value(q,"src"); n->alt=attr_value(q,"alt");
+            parse_attributes(n, q);
             add_child(cur,n);
             if(!is_void(n->tag)&&!(e>p&&e[-1]=='/'))cur=n;
             p=e+1;
@@ -59,4 +97,242 @@ Node *dom_parse(const char *html) {
     }
     return root;
 }
-void dom_free(Node *n){if(!n)return;Node*c=n->first;while(c){Node*x=c->next;dom_free(c);c=x;}free(n->tag);free(n->text);free(n->id);free(n->cls);free(n->style);free(n->src);free(n->alt);free(n);}
+
+void dom_free(Node *n) {
+    if (!n) return;
+    Node *c = n->first;
+    while (c) { Node *x = c->next; dom_free(c); c = x; }
+    LiteAttr *a = n->attributes;
+    while (a) { LiteAttr *next = a->next; free(a->name); free(a->value); free(a); a = next; }
+    dom_remove_all_event_listeners(n);
+    free(n->tag); free(n->text); free(n->id); free(n->cls); free(n->style);
+    free(n->src); free(n->alt); free(n->custom_properties); free(n);
+}
+
+Node *dom_create_element(const char *tag) { return node_new(tag ? tag : ""); }
+Node *dom_create_text_node(const char *text) {
+    Node *n = node_new("#text");
+    if (n) n->text = strdup(text ? text : "");
+    return n;
+}
+int dom_append_child(Node *parent, Node *child) {
+    if (!parent || !child || parent == child || child->parent) return 0;
+    for (Node *p = parent; p; p = p->parent) if (p == child) return 0;
+    add_child(parent, child);
+    return 1;
+}
+int dom_remove_child(Node *parent, Node *child) {
+    if (!parent || !child || child->parent != parent) return 0;
+    Node **link = &parent->first;
+    while (*link && *link != child) link = &(*link)->next;
+    if (!*link) return 0;
+    *link = child->next;
+    if (parent->last == child) {
+        parent->last = NULL;
+        for (Node *n = parent->first; n; n = n->next) parent->last = n;
+    }
+    child->parent = NULL; child->next = NULL;
+    return 1;
+}
+const char *dom_get_attribute(const Node *node, const char *name) {
+    if (!node || !name) return NULL;
+    for (LiteAttr *a = node->attributes; a; a = a->next)
+        if (ci_eq(a->name, name)) return a->value;
+    if (ci_eq(name,"id")) return node->id;
+    if (ci_eq(name,"class")) return node->cls;
+    if (ci_eq(name,"style")) return node->style;
+    if (ci_eq(name,"src")) return node->src;
+    if (ci_eq(name,"alt")) return node->alt;
+    return NULL;
+}
+int dom_set_attribute(Node *node, const char *name, const char *value) {
+    if (!node || !name || !*name) return 0;
+    for (LiteAttr *a = node->attributes; a; a = a->next) {
+        if (ci_eq(a->name,name)) {
+            char *v = strdup(value ? value : "");
+            if (!v) return 0;
+            free(a->value); a->value = v;
+            goto sync;
+        }
+    }
+    LiteAttr *a = (LiteAttr*)calloc(1,sizeof(LiteAttr));
+    if (!a) return 0;
+    a->name = strdup(name); a->value = strdup(value ? value : "");
+    if (!a->name || !a->value) { free(a->name); free(a->value); free(a); return 0; }
+    LiteAttr **tail = &node->attributes; while (*tail) tail = &(*tail)->next; *tail = a;
+sync:
+    if (ci_eq(name,"id")) { free(node->id); node->id = strdup(value ? value : ""); }
+    else if (ci_eq(name,"class")) { free(node->cls); node->cls = strdup(value ? value : ""); }
+    else if (ci_eq(name,"style")) { free(node->style); node->style = strdup(value ? value : ""); }
+    else if (ci_eq(name,"src")) { free(node->src); node->src = strdup(value ? value : ""); }
+    else if (ci_eq(name,"alt")) { free(node->alt); node->alt = strdup(value ? value : ""); }
+    return 1;
+}
+int dom_remove_attribute(Node *node, const char *name) {
+    if (!node || !name) return 0;
+    LiteAttr **link = &node->attributes;
+    while (*link && !ci_eq((*link)->name,name)) link = &(*link)->next;
+    if (!*link) return 0;
+    LiteAttr *a = *link; *link = a->next;
+    free(a->name); free(a->value); free(a);
+    if (ci_eq(name,"id")) { free(node->id); node->id=NULL; }
+    else if (ci_eq(name,"class")) { free(node->cls); node->cls=NULL; }
+    else if (ci_eq(name,"style")) { free(node->style); node->style=NULL; }
+    else if (ci_eq(name,"src")) { free(node->src); node->src=NULL; }
+    else if (ci_eq(name,"alt")) { free(node->alt); node->alt=NULL; }
+    return 1;
+}
+static int has_class(const char *classes, const char *wanted) {
+    if (!classes || !wanted) return 0;
+    size_t n = strlen(wanted);
+    while (*classes) {
+        while (isspace((unsigned char)*classes)) classes++;
+        const char *s=classes; while (*classes && !isspace((unsigned char)*classes)) classes++;
+        if ((size_t)(classes-s)==n && !strncmp(s,wanted,n)) return 1;
+    }
+    return 0;
+}
+static int matches_simple(const Node *n, const char *sel, size_t len) {
+    if (!n || !n->tag || n->tag[0]=='#') return 0;
+    char *s=dup_range(sel,len); if (!s) return 0;
+    int ok=0; char *p=s;
+    if (*p=='*' && !p[1]) ok=1;
+    else if (*p=='#') ok=n->id && !strcmp(n->id,p+1);
+    else if (*p=='.') ok=has_class(n->cls,p+1);
+    else {
+        char *dot=strchr(p,'.'), *hash=strchr(p,'#'), *br=strchr(p,'[');
+        char *cut=p+strlen(p);
+        if(dot&&dot<cut)cut=dot;if(hash&&hash<cut)cut=hash;if(br&&br<cut)cut=br;
+        char save=*cut;*cut=0;ok=ci_eq(n->tag,p);*cut=save;
+        if(ok&&dot)ok=has_class(n->cls,dot+1);
+        if(ok&&hash)ok=n->id&&!strcmp(n->id,hash+1);
+        if(ok&&br) {
+            char *end=strchr(br,']'); if(!end)ok=0;
+            else { *end=0; char *eq=strchr(br+1,'='); if(eq){*eq=0; const char *v=dom_get_attribute(n,br+1); char *want=eq+1; if((*want=='"'||*want=='\'')&&strlen(want)>1){want++;want[strlen(want)-1]=0;} ok=v&&!strcmp(v,want);} else ok=dom_get_attribute(n,br+1)!=NULL; }
+        }
+    }
+    free(s); return ok;
+}
+extern int css_matches_selector(Node *node,const char *selector);
+static int matches_selector(const Node *n,const char *selector) {
+    return css_matches_selector((Node*)n,selector);
+}
+static Node *query_walk(Node *n,const char *sel,Node **out,size_t cap,size_t *count) {
+    for (; n; n=n->next) {
+        if (matches_selector(n,sel)) {
+            if (out && *count<cap) out[*count]=n;
+            (*count)++;
+        }
+        if (n->first) query_walk(n->first,sel,out,cap,count);
+    }
+    return NULL;
+}
+Node *dom_query_selector(Node *root,const char *selector) {
+    if(!root||!selector)return NULL;
+    Node *stack[1]; size_t count=0; query_walk(root->first,selector,stack,1,&count);
+    return count?stack[0]:NULL;
+}
+size_t dom_query_selector_all(Node *root,const char *selector,Node **out,size_t capacity) {
+    if(!root||!selector)return 0; size_t count=0;query_walk(root->first,selector,out,capacity,&count);
+    return count<capacity?count:capacity;
+}
+Node *dom_get_element_by_id(Node *root,const char *id) {
+    if(!root||!id)return NULL;
+    for(Node *n=root->first;n;){if(n->id&&!strcmp(n->id,id))return n;if(n->first){n=n->first;continue;}while(n&&!n->next)n=n->parent;if(n)n=n->next;}return NULL;
+}
+static void text_append(const Node *n,char **buf,size_t *len,size_t *cap) {
+    if(!n)return;
+    if(n->text){size_t add=strlen(n->text);if(*len+add+1>*cap){size_t nc=(*len+add+1)*2;char *b=realloc(*buf,nc);if(!b)return;*buf=b;*cap=nc;}memcpy(*buf+*len,n->text,add);*len+=add;(*buf)[*len]=0;}
+    for(const Node *c=n->first;c;c=c->next)text_append(c,buf,len,cap);
+}
+char *dom_text_content(const Node *node) {
+    char *buf=(char*)calloc(1,1);size_t len=0,cap=1;if(!buf)return NULL;text_append(node,&buf,&len,&cap);return buf;
+}
+int dom_set_text_content(Node *node,const char *text) {
+    if(!node)return 0;Node *c=node->first;while(c){Node *next=c->next;dom_free(c);c=next;}node->first=node->last=NULL;
+    if(text&&*text){Node *t=dom_create_text_node(text);if(!t)return 0;add_child(node,t);}return 1;
+}
+
+
+
+static void cleanup_listeners(Node *node) {
+    LiteEventListener **link=&node->listeners;
+    while(*link) {
+        LiteEventListener *l=*link;
+        if(l->removed) { *link=l->next; free(l->type); free(l); }
+        else link=&l->next;
+    }
+}
+void dom_remove_all_event_listeners(Node *node) {
+    if(!node)return;
+    LiteEventListener *l=node->listeners;
+    while(l){LiteEventListener *next=l->next;free(l->type);free(l);l=next;}
+    node->listeners=NULL;
+}
+int dom_add_event_listener(Node *node,const char *type,LiteEventCallback cb,
+                           void *userdata,int capture,int once) {
+    if(!node||!type||!*type||!cb)return 0;
+    for(LiteEventListener *l=node->listeners;l;l=l->next)
+        if(!l->removed&&l->callback==cb&&l->userdata==userdata&&
+           l->capture==(capture!=0)&&!strcmp(l->type,type))return 1;
+    LiteEventListener *l=(LiteEventListener*)calloc(1,sizeof(*l));
+    if(!l)return 0;
+    l->type=strdup(type);if(!l->type){free(l);return 0;}
+    l->callback=cb;l->userdata=userdata;l->capture=capture!=0;l->once=once!=0;
+    LiteEventListener **tail=&node->listeners;while(*tail)tail=&(*tail)->next;*tail=l;
+    return 1;
+}
+int dom_remove_event_listener(Node *node,const char *type,LiteEventCallback cb,
+                              void *userdata,int capture) {
+    if(!node||!type||!cb)return 0;
+    int removed=0;
+    for(LiteEventListener *l=node->listeners;l;l=l->next)
+        if(!l->removed&&l->callback==cb&&l->userdata==userdata&&
+           l->capture==(capture!=0)&&!strcmp(l->type,type)){l->removed=1;removed=1;}
+    return removed;
+}
+static void invoke_event_listeners(Node *node,LiteEvent *event,int capture,int phase) {
+    event->current_target=node;event->phase=phase;event->immediate_stopped=0;
+    LiteEventListener *l=node->listeners;
+    while(l) {
+        LiteEventListener *next=l->next;
+        if(!l->removed&&l->capture==(capture!=0)&&!strcmp(l->type,event->type)) {
+            if(l->once)l->removed=1;
+            l->callback(event,l->userdata);
+            if(event->immediate_stopped)break;
+        }
+        l=next;
+    }
+    cleanup_listeners(node);
+}
+int dom_dispatch_event(Node *target,LiteEvent *event) {
+    if(!target||!event||!event->type||!*event->type)return 0;
+    Node *path[256];size_t count=0;
+    for(Node *p=target->parent;p&&count<256;p=p->parent)path[count++]=p;
+    event->target=target;event->current_target=NULL;event->default_prevented=0;
+    event->propagation_stopped=0;event->immediate_stopped=0;event->phase=0;
+    for(size_t i=count;i>0;i--) {
+        invoke_event_listeners(path[i-1],event,1,1);
+        if(event->propagation_stopped){event->current_target=NULL;event->phase=0;return !event->default_prevented;}
+    }
+    invoke_event_listeners(target,event,1,2);
+    if(!event->immediate_stopped)invoke_event_listeners(target,event,0,2);
+    if(event->bubbles&&!event->propagation_stopped) {
+        for(size_t i=0;i<count;i++) {
+            invoke_event_listeners(path[i],event,0,3);
+            if(event->propagation_stopped)break;
+        }
+    }
+    event->current_target=NULL;event->phase=0;
+    return !event->default_prevented;
+}
+
+void lite_event_prevent_default(LiteEvent *event) {
+    if(event&&event->cancelable)event->default_prevented=1;
+}
+void lite_event_stop_propagation(LiteEvent *event) {
+    if(event)event->propagation_stopped=1;
+}
+void lite_event_stop_immediate_propagation(LiteEvent *event) {
+    if(event){event->immediate_stopped=1;event->propagation_stopped=1;}
+}

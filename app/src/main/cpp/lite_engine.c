@@ -14,7 +14,7 @@ static void collect_text(Node *x, char *out, size_t *n, size_t cap) {
 }
 JNIEXPORT jstring JNICALL
 Java_id_litebrowser_MainActivity_nativeExtractText(JNIEnv *env,jobject thiz,jstring input){
- (void)thiz;const char*s=(*env)->GetStringUTFChars(env,input,0);Node*r=dom_parse(s?s:"");css_apply(r); 
+ (void)thiz;const char*s=(*env)->GetStringUTFChars(env,input,0);Node*r=dom_parse(s?s:"");css_apply(r,360); 
  char *out=(char*)calloc(1,65536);size_t n=0;
  collect_text(r,out,&n,65536);jstring result=(*env)->NewStringUTF(env,out);free(out);dom_free(r);if(s)(*env)->ReleaseStringUTFChars(env,input,s);return result;
 }
@@ -29,7 +29,7 @@ Java_id_litebrowser_MainActivity_nativeRender(JNIEnv *env,jobject thiz,jstring i
  jobject bitmap=(*env)->CallStaticObjectMethod(env,bmpCls,create,width,height,config);
  AndroidBitmapInfo info;void *pixels=NULL;
  if(AndroidBitmap_getInfo(env,bitmap,&info)!=ANDROID_BITMAP_RESULT_SUCCESS||AndroidBitmap_lockPixels(env,bitmap,&pixels)!=ANDROID_BITMAP_RESULT_SUCCESS)return bitmap;
- const char*s=(*env)->GetStringUTFChars(env,input,0);Node*root=dom_parse(s?s:"");css_apply(root);layout_tree(root,width);uint32_t *packed=(uint32_t*)calloc((size_t)width*height,sizeof(uint32_t));
+ const char*s=(*env)->GetStringUTFChars(env,input,0);Node*root=dom_parse(s?s:"");css_apply(root,width);layout_tree(root,width);uint32_t *packed=(uint32_t*)calloc((size_t)width*height,sizeof(uint32_t));
  if(packed){render_bitmap(root,packed,width,height);
    for(int y=0;y<height;y++)memcpy((uint8_t*)pixels+(size_t)y*info.stride,
         packed+(size_t)y*width,(size_t)width*sizeof(uint32_t));

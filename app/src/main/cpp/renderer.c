@@ -39,9 +39,22 @@ static void text(uint32_t*p,int W,int H,int x,int y,int maxx,const char*s,uint32
     while(*q){int cp=utf8_next(&q);if(cp=='\r')continue;if(cp=='\n'||x+cw>maxx){y+=lh;x=start;if(cp=='\n')continue;}
         glyph(p,W,H,x,y,cp,color,scale);if(weight>=600)glyph(p,W,H,x+1,y,cp,color,scale);x+=cw;if(y>H)break;}
 }
+static void gradient_rect(uint32_t*p,int W,int H,int x,int y,int w,int h,uint32_t a,uint32_t b,int angle) {
+    if(w<=0||h<=0)return;
+    int x2=x+w,y2=y+h;if(x<0)x=0;if(y<0)y=0;if(x2>W)x2=W;if(y2>H)y2=H;
+    for(int yy=y;yy<y2;yy++)for(int xx=x;xx<x2;xx++){
+        int t=angle==90?(xx-x)*255/(w?w:1):angle==0?(x2-xx)*255/(w?w:1):(yy-y)*255/(h?h:1);
+        if(t<0)t=0;if(t>255)t=255;
+        unsigned aa=(a>>24)&255, ar=(a>>16)&255, ag=(a>>8)&255, ab=a&255;
+        unsigned br=(b>>16)&255, bg=(b>>8)&255, bb=b&255;
+        uint32_t c=(aa<<24)|(((ar*(255-t)+br*t)/255)<<16)|(((ag*(255-t)+bg*t)/255)<<8)|((ab*(255-t)+bb*t)/255);
+        blend_rect(p,W,H,xx,yy,1,1,c);
+    }
+}
 static void paint(Node*n,uint32_t*p,int W,int H) {
     for(Node*c=n->first;c;c=c->next){if(c->display_none||c->display==LITE_DISPLAY_NONE)continue;
-        if(c->background>>24)blend_rect(p,W,H,c->x,c->y,c->w,c->h,c->background);
+        if(c->has_gradient)gradient_rect(p,W,H,c->x,c->y,c->w,c->h,c->gradient_start,c->gradient_end,c->gradient_angle);
+        else if(c->background>>24)blend_rect(p,W,H,c->x,c->y,c->w,c->h,c->background);
         if(c->border_width>0){int b=c->border_width;rect(p,W,H,c->x,c->y,c->w,b,c->border_color);rect(p,W,H,c->x,c->y+c->h-b,c->w,b,c->border_color);rect(p,W,H,c->x,c->y,b,c->h,c->border_color);rect(p,W,H,c->x+c->w-b,c->y,b,c->h,c->border_color);}
         if(!strcmp(c->tag,"#text"))text(p,W,H,c->x+3,c->y+2,c->x+c->w-3,c->text,c->color,c->font_size,c->font_weight);
         paint(c,p,W,H);
