@@ -1,6 +1,7 @@
 #include <jni.h>
 #include <android/bitmap.h>
-#include <stdlib.h>\n#include <string.h>
+#include <stdlib.h>
+#include <string.h>
 #include "lite_engine.h"
 static void collect_text(Node *x, char *out, size_t *n, size_t cap) {
     for (Node *c=x->first; c; c=c->next) {
