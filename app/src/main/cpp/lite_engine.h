@@ -52,9 +52,11 @@ struct Node {
     struct Node *parent, *first, *last, *next;
     int display_none, display, float_mode, position;
     int flex_direction, flex_wrap, justify_content, align_items, align_self;
+    int flex_grow, flex_shrink, flex_basis; /* flex-basis: -1 means auto */
     int gap, row_gap, column_gap, grid_cols, grid_tracks[12], grid_fr[12];
     int grid_auto_flow, grid_auto_cols, grid_auto_rows;
     int width_percent, min_width_percent, max_width_percent, box_sizing;
+    int min_height, max_height, overflow; /* 0 visible, 1 hidden, 2 scroll, 3 auto */
     uint32_t color, background, border_color;
     uint32_t gradient_start, gradient_end;
     int has_gradient, gradient_angle;

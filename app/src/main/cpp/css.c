@@ -144,11 +144,18 @@ static void declaration(Node*n,char*k,char*v) {
     else if(cieq(k,"padding-bottom"))n->padding_bottom=parse_length(v,n->padding_bottom);
     else if(cieq(k,"padding-left"))n->padding_left=parse_length(v,n->padding_left);
     else if(cieq(k,"height"))n->height=parse_length(v,n->height);
+    else if(cieq(k,"min-height"))n->min_height=parse_length(v,n->min_height);
+    else if(cieq(k,"max-height"))n->max_height=parse_length(v,n->max_height);
+    else if(cieq(k,"overflow"))n->overflow=cieq(v,"hidden")||cieq(v,"clip")?1:cieq(v,"scroll")?2:cieq(v,"auto")?3:0;
     else if(cieq(k,"float"))n->float_mode=cieq(v,"left")?LITE_FLOAT_LEFT:cieq(v,"right")?LITE_FLOAT_RIGHT:LITE_FLOAT_NONE;
     else if(cieq(k,"gap")){n->gap=parse_length(v,n->gap);n->row_gap=n->column_gap=n->gap;}
     else if(cieq(k,"row-gap"))n->row_gap=parse_length(v,n->row_gap);
     else if(cieq(k,"column-gap"))n->column_gap=parse_length(v,n->column_gap);
     else if(cieq(k,"flex-direction"))n->flex_direction=cieq(v,"column")||cieq(v,"column-reverse")?1:0;
+    else if(cieq(k,"flex-grow"))n->flex_grow=atoi(v)<0?0:atoi(v);
+    else if(cieq(k,"flex-shrink"))n->flex_shrink=atoi(v)<0?0:atoi(v);
+    else if(cieq(k,"flex-basis")){int pc=parse_percent(v);n->flex_basis=pc>=0?-2:parse_length(v,-1);if(pc>=0)n->width_percent=pc;}
+    else if(cieq(k,"flex")){char fb[96];snprintf(fb,sizeof(fb),"%s",v);char *save=NULL,*tok=strtok_r(fb," \t",&save);int vals[3]={0,1,-1},i=0;while(tok&&i<3){if(strchr(tok,'p')||strchr(tok,'%'))vals[2]=parse_length(tok,-1);else vals[i]=atoi(tok);tok=strtok_r(NULL," \t",&save);i++;}n->flex_grow=vals[0]<0?0:vals[0];n->flex_shrink=vals[1]<0?0:vals[1];n->flex_basis=vals[2];}
     else if(cieq(k,"flex-wrap"))n->flex_wrap=cieq(v,"wrap")||cieq(v,"wrap-reverse");
     else if(cieq(k,"justify-content"))n->justify_content=cieq(v,"center")?1:cieq(v,"flex-end")||cieq(v,"end")?2:cieq(v,"space-between")?3:cieq(v,"space-around")?4:cieq(v,"space-evenly")?5:0;
     else if(cieq(k,"align-items"))n->align_items=cieq(v,"center")?1:cieq(v,"flex-end")?2:cieq(v,"stretch")?3:0;

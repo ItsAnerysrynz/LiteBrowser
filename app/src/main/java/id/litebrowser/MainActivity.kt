@@ -34,6 +34,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -110,6 +111,7 @@ private fun BrowserScreen(extract: (String) -> String, render: (String, Int, Int
     var nextId by remember { mutableIntStateOf(2) }
     var activeId by remember { mutableIntStateOf(1) }
     var address by remember { mutableStateOf("") }
+    var addressExpanded by remember { mutableStateOf(false) }
     var pageTitle by remember { mutableStateOf(home.title) }
     var pageText by remember { mutableStateOf(home.subtitle) }
     var pageBitmap by remember { mutableStateOf<Bitmap?>(null) }
@@ -202,12 +204,37 @@ private fun BrowserScreen(extract: (String) -> String, render: (String, Int, Int
 
     Scaffold(
         topBar = {
-            CenterAlignedTopAppBar(
-                title = { Text("LITE", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold) },
+            TopAppBar(
+                navigationIcon = {
+                    if (addressExpanded) IconButton(onClick = { addressExpanded = false }) {
+                        Icon(Icons.Default.ArrowBack, "Close address input")
+                    }
+                },
+                title = {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp), modifier = Modifier.fillMaxWidth()) {
+                        if (!addressExpanded) Text("LITE", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        OutlinedTextField(
+                            value = address,
+                            onValueChange = { address = it },
+                            modifier = Modifier.weight(1f).height(49.dp).onFocusChanged { if (it.isFocused) addressExpanded = true },
+                            singleLine = true,
+                            textStyle = MaterialTheme.typography.bodyMedium,
+                            shape = RoundedCornerShape(16.dp),
+                            placeholder = { Text("Search or enter URL", style = MaterialTheme.typography.bodySmall, maxLines = 1) },
+                            leadingIcon = { Icon(Icons.Default.Search, null, modifier = Modifier.size(18.dp)) },
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
+                            keyboardActions = KeyboardActions(onGo = { navigate(address); addressExpanded = false })
+                        )
+                        FilledIconButton(onClick = { navigate(address); addressExpanded = false }, enabled = address.isNotBlank(), modifier = Modifier.size(38.dp)) {
+                            Icon(Icons.Default.ArrowForward, "Go", modifier = Modifier.size(19.dp))
+                        }
+                    }
+                },
                 actions = {
-                    IconButton(onClick = { dialog = "tabs" }) { Icon(Icons.Default.Tab, "Tabs") }
-                    IconButton(onClick = { dialog = "bookmarks" }) { Icon(Icons.Default.BookmarkBorder, "Bookmarks") }
-                    IconButton(onClick = { dialog = "settings" }) { Icon(Icons.Default.MoreVert, "More") }
+                    if (!addressExpanded) {
+                        IconButton(onClick = { dialog = "tabs" }) { Icon(Icons.Default.Tab, "Tabs") }
+                        IconButton(onClick = { dialog = "settings" }) { Icon(Icons.Default.MoreVert, "More") }
+                    }
                 }
             )
         },
@@ -221,13 +248,7 @@ private fun BrowserScreen(extract: (String) -> String, render: (String, Int, Int
             }
         }
     ) { padding ->
-        Column(Modifier.fillMaxSize().padding(padding).padding(horizontal = 12.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 4.dp, bottom = 6.dp)) {
-                OutlinedTextField(value = address, onValueChange = { address = it }, modifier = Modifier.weight(1f).heightIn(min = 52.dp), singleLine = true,
-                    shape = RoundedCornerShape(18.dp), placeholder = { Text("Search or enter address", style = MaterialTheme.typography.bodyMedium) }, leadingIcon = { Icon(Icons.Default.Search, null) },
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go), keyboardActions = KeyboardActions(onGo = { navigate(address) }))
-                FilledIconButton(onClick = { navigate(address) }, enabled = address.isNotBlank()) { Icon(Icons.Default.ArrowForward, "Go") }
-            }
+        Column(Modifier.fillMaxSize().padding(padding).padding(horizontal = 6.dp)) {
             if (incognito) Text("Private browsing — pages won't be added to history", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelSmall)
             if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
             if (currentUrl.isBlank()) {

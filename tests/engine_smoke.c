@@ -94,5 +94,51 @@ int main(void) {
  assert(event_count==2&&event_log[0]==1&&event_log[1]==2);
  dom_free(root);
 
+
+ /* Box model: content-box and border-box sizing, margins, min/max height and overflow parsing. */
+ root=dom_parse("<style>.content{width:100px;height:40px;padding:10px;border:2px solid red;margin:5px;box-sizing:content-box;overflow:hidden}.border{width:100px;height:40px;padding:10px;border:2px solid blue;box-sizing:border-box;min-height:30px;max-height:60px}</style><div class='content'></div><div class='border'></div>");
+ css_apply(root,320);layout_tree(root,320);
+ Node *content_box=dom_query_selector(root,".content"), *border=dom_query_selector(root,".border");
+ assert(content_box&&content_box->x==5&&content_box->y==5);
+ assert(content_box->w==124&&content_box->h==74&&content_box->content_w==100&&content_box->overflow==1);
+ assert(border&&border->w==100&&border->h==40&&border->content_w==76);
+ dom_free(root);
+
+
+ /* overflow:hidden clips descendant painting to the element padding box. */
+ root=dom_parse("<div style='width:20px;height:20px;overflow:hidden'><div style='width:60px;height:60px;background:red'></div></div>");
+ css_apply(root,100);layout_tree(root,100);uint32_t pixels[100*100];render_bitmap(root,pixels,100,100);
+ assert(pixels[10*100+10]==0xffff0000u);
+ assert(pixels[40*100+40]==0xffffffffu);
+ dom_free(root);
+
+ /* Inline formatting wraps adjacent text/inline nodes within available line width. */
+ root=dom_parse("<div style='width:60px'><span>ABCDEFGHIJ</span><span>KLMNOPQRST</span></div>");
+ css_apply(root,120);layout_tree(root,120);
+ Node *inline_box=dom_query_selector(root,"div");assert(inline_box&&inline_box->content_h>0);
+ dom_free(root);
+
+
+ /* Flex grow/shrink/basis and cross-axis alignment. */
+ root=dom_parse("<div class='row'><div class='a'>A</div><div class='b'>B</div></div><style>.row{display:flex;width:300px;align-items:center;gap:10px}.a{flex:1 1 80px;height:20px}.b{flex:2 1 80px;height:30px}</style>");
+ css_apply(root,360);layout_tree(root,360);
+ Node *row=dom_query_selector(root,".row"),*flex_a=dom_query_selector(root,".a"),*bb=dom_query_selector(root,".b");
+ assert(row&&flex_a&&bb&&flex_a->w>0&&bb->w>0);assert(flex_a->w+bb->w+10<=row->content_w+2);assert(bb->w>flex_a->w);assert(flex_a->y>=row->content_y);
+ dom_free(root);
+
+
+ /* Flex wrapping creates separate rows instead of shrinking all items onto one line. */
+ root=dom_parse("<style>.wrap{display:flex;flex-wrap:wrap;width:130px;column-gap:5px;row-gap:7px}.wrap>i{flex:0 0 60px;height:18px}</style><div class='wrap'><i>A</i><i>B</i><i>C</i></div>");
+ css_apply(root,180);layout_tree(root,180);
+ Node *wrapped=dom_query_selector(root,".wrap"),*first_item=dom_query_selector(root,"i"),*third_item=first_item?first_item->next->next:NULL;
+ assert(wrapped&&first_item&&third_item&&third_item->y>first_item->y);
+ dom_free(root);
+
+ /* Proportional UTF-8 text measurement: narrow and wide glyphs differ. */
+ root=dom_parse("<div><span id='n'>iiiiiiii</span><span id='w'>WWWWWWWW</span><span id='u'>Halo 世界</span></div>");
+ css_apply(root,360);layout_tree(root,360);
+ Node *narrow=dom_get_element_by_id(root,"n"),*wide=dom_get_element_by_id(root,"w"),*unicode=dom_get_element_by_id(root,"u");
+ assert(narrow&&wide&&unicode&&narrow->first&&wide->first&&wide->first->w>narrow->first->w&&unicode->first&&unicode->first->h>0);
+ dom_free(root);
  puts("LITE engine smoke test: PASS");return 0;
 }

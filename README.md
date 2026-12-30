@@ -210,3 +210,16 @@ This iteration improves the native rendering pipeline without adding Chromium or
 - Browser chrome is simplified: compact LITE header, one address field, fewer visible controls, and an icon-only bottom toolbar.
 
 Remaining important gaps: this is still not an HTML5 tree-builder (no full foster parenting/adoption-agency algorithm, implied element insertion, robust malformed-markup recovery, or complete entity table). The text rasterizer remains a tiny bitmap font, not a Unicode shaping engine. QuickJS is still optional and not bundled; page scripts are not executed as part of navigation, and JavaScript DOM changes are not synchronized to rendering. The CSS engine remains a deliberately limited subset. Android APK build and on-device rendering have not been verified in this environment.
+
+## Box model, layout and compact toolbar milestone
+
+The native layout pass now distinguishes the CSS content box from the outer border box for supported pixel widths and heights. It applies per-side margin and padding, border width, `box-sizing: content-box | border-box`, min/max width and min/max height, block-flow placement, basic inline wrapping, flex row/column wrapping and gaps, and grid row sizing. `overflow: hidden` / `clip` clips descendant painting to the element's padding box. `overflow: auto` and `scroll` are parsed but do not yet provide an independently scrollable native element.
+
+The Android address field has moved into the top browser toolbar. It stays in a single compact row beside the LITE label and navigation actions; focusing it expands the address input across the toolbar and hides secondary toolbar actions until the user exits editing.
+
+These changes are a constrained native layout implementation, not full CSS 2.1 / CSS Flexbox conformance. Percentage heights, auto margins, margin collapsing, floats, absolute/fixed containing blocks, full inline formatting contexts, flex basis/grow/shrink, align-content, and nested scrolling remain incomplete. Android Gradle compilation must be run in an environment with Gradle and the Android SDK installed.
+
+
+### Layout follow-up
+
+The native flex row now supports grow/shrink/basis, common flex shorthand, wrapping, gaps, justify-content distribution, and cross-axis alignment. Text measurement uses proportional UTF-8 code-point advances. The built-in bitmap rasterizer is still a fallback font (no FreeType/shaping); nested CSS overflow containers clip but do not yet have independent touch scrolling. See `docs/BOX_MODEL_LAYOUT.md`.

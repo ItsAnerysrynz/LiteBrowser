@@ -12,7 +12,7 @@ static int ci_eq(const char *a,const char *b) {
 }
 static Node *node_new(const char *tag) {
     Node *n=(Node*)calloc(1,sizeof(Node)); if(!n)return NULL;
-    n->tag=strdup(tag?tag:""); n->color=0xff202124; n->background=0x00000000; n->font_size=16; n->scale_x=100; n->scale_y=100; return n;
+    n->tag=strdup(tag?tag:""); n->color=0xff202124; n->background=0x00000000; n->font_size=16; n->flex_basis=-1; n->flex_shrink=1; n->scale_x=100; n->scale_y=100; return n;
 }
 static void add_child(Node *p,Node *c){ c->parent=p; if(p->last)p->last->next=c; else p->first=c; p->last=c; }
 static char *attr_value(const char *s,const char *key) {
