@@ -48,10 +48,13 @@ class MainActivity : ComponentActivity() {
         runCatching {
             android.net.http.HttpResponseCache.install(cacheDir.resolve("http-cache"), 20L * 1024L * 1024L)
         }
-        setContent { LiteTheme { BrowserScreen(::nativeExtractText, ::nativeRender) } }
+        setContent {
+            LiteTheme {
+                BrowserScreen(::nativeExtractText, ::nativeRender, ::nativeHasJavaScript)
+            }
+        }
     }
 }
-
 
 private suspend fun loadPageImages(html: String, baseUrl: String): List<Bitmap> {
     val urls = Regex("""(?is)<img\b[^>]*?src\s*=\s*['"]([^'"]+)['"]""")
@@ -92,7 +95,11 @@ private fun LiteTheme(content: @Composable () -> Unit) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun BrowserScreen(extract: (String) -> String, render: (String, Int, Int) -> Bitmap) {
+private fun BrowserScreen(
+    extract: (String) -> String,
+    render: (String, Int, Int) -> Bitmap,
+    hasJavaScript: () -> Boolean
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var address by remember { mutableStateOf("") }
@@ -103,12 +110,12 @@ private fun BrowserScreen(extract: (String) -> String, render: (String, Int, Int
     var history by remember { mutableStateOf(listOf<String>()) }
     var pageBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var pageImages by remember { mutableStateOf<List<Bitmap>>(emptyList()) }
-    val jsAvailable = remember { runCatching { nativeHasJavaScript() }.getOrDefault(false) }
+    val jsAvailable = remember { runCatching { hasJavaScript() }.getOrDefault(false) }
 
     fun navigate(raw: String) {
         val target = if (raw.startsWith("http://") || raw.startsWith("https://")) raw
                      else if (raw.contains(".") && !raw.contains(" ")) "https://$raw"
-                     else "https://www.google.com/search?q=" + java.net.URLEncoder.encode(raw, "UTF-8")
+                     else "https://google.com" + java.net.URLEncoder.encode(raw, "UTF-8")
         address = target
         loading = true
         scope.launch {
