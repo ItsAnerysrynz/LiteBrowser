@@ -1,0 +1,14 @@
+<resources>
+    <string name="app_name">LITE Browser</string>
+    <string name="search_hint">Cari atau masukkan alamat</string>
+    <string name="go">Buka</string>
+    <string name="home">Beranda</string>
+    <string name="back">Kembali</string>
+    <string name="forward">Maju</string>
+    <string name="refresh">Muat ulang</string>
+    <string name="loading">Memuat…</string>
+    <string name="error">Halaman tidak dapat dimuat</string>
+    <string name="engine_note">Halaman ditampilkan oleh mesin HTML dan CSS bawaan. Dukungan JavaScript bergantung pada runtime yang disertakan dalam build.</string>
+    <string name="welcome">Selamat datang di LITE Browser</string>
+    <string name="page_image">Gambar halaman %1$d</string>
+</resources>

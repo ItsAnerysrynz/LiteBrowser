@@ -1,0 +1,365 @@
+package id.litebrowser
+
+import android.app.DownloadManager
+import android.content.Context
+import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
+import android.os.Bundle
+import android.os.Environment
+import android.util.Xml
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.xmlpull.v1.XmlPullParser
+import java.net.HttpURLConnection
+import java.net.URL
+
+private data class TabState(val id: Int, val url: String = "", val title: String = "New tab", val text: String = "")
+private data class HomeConfig(val title: String, val subtitle: String, val background: Long, val accent: Long)
+private data class DownloadEntry(
+    val id: Long, val title: String, val url: String, val status: Int,
+    val downloaded: Long, val total: Long, val localUri: String?
+)
+
+class MainActivity : ComponentActivity() {
+    external fun nativeExtractText(html: String): String
+    external fun nativeRender(html: String, width: Int, height: Int): Bitmap
+    external fun nativeHasJavaScript(): Boolean
+    external fun nativeEvaluateJavaScript(source: String): String
+    external fun nativeCopyBitmapPixels(bitmap: Bitmap, output: IntArray): Int
+    companion object { init { System.loadLibrary("liteengine") } }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        runCatching { android.net.http.HttpResponseCache.install(cacheDir.resolve("http-cache"), 20L * 1024L * 1024L) }
+        setContent { LiteTheme { BrowserScreen(::nativeExtractText, ::nativeRender, ::nativeHasJavaScript) } }
+    }
+}
+
+private fun readHomeConfig(context: Context): HomeConfig {
+    val parser = context.resources.getXml(R.xml.homepage)
+    var title = "LITE Browser"; var subtitle = "A lightweight browsing experience"
+    var background = 0xFFF7F7F7L; var accent = 0xFF3867D6L
+    try {
+        var event = parser.eventType
+        while (event != XmlPullParser.END_DOCUMENT) {
+            if (event == XmlPullParser.START_TAG && parser.name == "homepage") {
+                title = parser.getAttributeValue(null, "title") ?: title
+                subtitle = parser.getAttributeValue(null, "subtitle") ?: subtitle
+                background = parser.getAttributeValue(null, "backgroundColor")?.let { runCatching { android.graphics.Color.parseColor(it).toLong() }.getOrNull() } ?: background
+                accent = parser.getAttributeValue(null, "accentColor")?.let { runCatching { android.graphics.Color.parseColor(it).toLong() }.getOrNull() } ?: accent
+                break
+            }
+            event = parser.next()
+        }
+    } catch (_: Exception) { }
+    return HomeConfig(title, subtitle, background, accent)
+}
+
+@Composable
+private fun LiteTheme(content: @Composable () -> Unit) {
+    val context = LocalContext.current
+    val prefs = remember { context.getSharedPreferences("lite_settings", Context.MODE_PRIVATE) }
+    val defaultAccent = remember { readHomeConfig(context).accent }
+    var accent by remember { mutableLongStateOf(prefs.getLong("accent", defaultAccent)) }
+    val dark = prefs.getBoolean("dark", false)
+    val base = if (dark) darkColorScheme() else lightColorScheme()
+    val scheme = base.copy(primary = Color(accent.toInt()), secondary = Color(accent.toInt()), tertiary = Color(accent.toInt()))
+    MaterialTheme(colorScheme = scheme, content = content)
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun BrowserScreen(extract: (String) -> String, render: (String, Int, Int) -> Bitmap, hasJavaScript: () -> Boolean) {
+    val context = LocalContext.current
+    val prefs = remember { context.getSharedPreferences("lite_browser", Context.MODE_PRIVATE) }
+    val settings = remember { context.getSharedPreferences("lite_settings", Context.MODE_PRIVATE) }
+    val scope = rememberCoroutineScope()
+    val home = remember { readHomeConfig(context) }
+    var tabs by remember { mutableStateOf(listOf(TabState(1))) }
+    var nextId by remember { mutableIntStateOf(2) }
+    var activeId by remember { mutableIntStateOf(1) }
+    var address by remember { mutableStateOf("") }
+    var pageTitle by remember { mutableStateOf(home.title) }
+    var pageText by remember { mutableStateOf(home.subtitle) }
+    var pageBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    var pageImages by remember { mutableStateOf<List<Bitmap>>(emptyList()) }
+    var loading by remember { mutableStateOf(false) }
+    var currentUrl by remember { mutableStateOf("") }
+    var history by remember { mutableStateOf<List<String>>(prefs.getStringSet("history", emptySet())?.toList()?.reversed() ?: emptyList()) }
+    var bookmarks by remember { mutableStateOf<List<String>>(prefs.getStringSet("bookmarks", emptySet())?.toList()?.sorted() ?: emptyList()) }
+    var downloadEntries by remember { mutableStateOf(emptyList<DownloadEntry>()) }
+    var incognito by remember { mutableStateOf(false) }
+    var dialog by remember { mutableStateOf("") }
+    var darkMode by remember { mutableStateOf(settings.getBoolean("dark", false)) }
+    var accent by remember { mutableLongStateOf(settings.getLong("accent", home.accent)) }
+    val jsAvailable = remember { runCatching { hasJavaScript() }.getOrDefault(false) }
+
+    fun saveHistory(items: List<String>) { history = items; prefs.edit().putStringSet("history", items.toSet()).apply() }
+    fun saveBookmarks(items: List<String>) { bookmarks = items; prefs.edit().putStringSet("bookmarks", items.toSet()).apply() }
+    fun addTab() {
+        val tab = TabState(nextId++); tabs = tabs + tab; activeId = tab.id
+        currentUrl = ""; address = ""; pageTitle = home.title; pageText = home.subtitle; pageBitmap = null; pageImages = emptyList()
+    }
+    fun navigate(raw: String, addToHistory: Boolean = true) {
+        val input = raw.trim(); if (input.isBlank()) return
+        val target = if (input.startsWith("http://", true) || input.startsWith("https://", true)) input
+            else if (input.contains(".") && !input.contains(" ")) "https://$input"
+            else "https://www.google.com/search?q=" + java.net.URLEncoder.encode(input, "UTF-8")
+        address = target; loading = true
+        scope.launch {
+            try {
+                val html = withContext(Dispatchers.IO) {
+                    val conn = (URL(target).openConnection() as HttpURLConnection).apply {
+                        connectTimeout = 10000; readTimeout = 15000; instanceFollowRedirects = true
+                        setRequestProperty("User-Agent", "LITE-Browser/0.1.0")
+                        setRequestProperty("Accept", "text/html,application/xhtml+xml,image/webp,*/*")
+                    }
+                    try { conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText().take(4 * 1024 * 1024) } }
+                    finally { conn.disconnect() }
+                }
+                val text = withContext(Dispatchers.Default) { runCatching { extract(html) }.getOrNull().orEmpty().ifBlank { "No readable text found." } }
+                val bitmap = withContext(Dispatchers.Default) { runCatching { render(html, context.resources.displayMetrics.widthPixels.coerceIn(320, 2048), 1600) }.getOrNull() }
+                val images = withContext(Dispatchers.IO) { loadPageImages(html, target) }
+                val title = Regex("(?is)<title[^>]*>(.*?)</title>").find(html)?.groupValues?.get(1)?.trim()?.take(180) ?: target
+                currentUrl = target; pageTitle = title; pageText = text; pageBitmap = bitmap; pageImages = images
+                tabs = tabs.map { if (it.id == activeId) it.copy(url = target, title = title, text = text) else it }
+                if (addToHistory && !incognito) saveHistory((listOf(target) + history.filterNot { it == target }).take(500))
+            } catch (_: Exception) {
+                pageBitmap = null; pageImages = emptyList(); pageTitle = "Unable to load page"; pageText = "Check your connection or URL, then try again.\n\n$target"
+            } finally { loading = false }
+        }
+    }
+    fun selectTab(tab: TabState) {
+        activeId = tab.id; currentUrl = tab.url; address = tab.url; pageTitle = tab.title; pageText = tab.text
+        pageBitmap = null; pageImages = emptyList()
+        if (tab.url.isNotBlank()) navigate(tab.url, false) else { pageTitle = home.title; pageText = home.subtitle }
+    }
+    fun refreshDownloads() {
+        val manager = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+        val query = DownloadManager.Query().setFilterByStatus(
+            DownloadManager.STATUS_PENDING or DownloadManager.STATUS_RUNNING or
+                DownloadManager.STATUS_PAUSED or DownloadManager.STATUS_SUCCESSFUL or DownloadManager.STATUS_FAILED
+        )
+        val result = mutableListOf<DownloadEntry>()
+        runCatching {
+            manager.query(query)?.use { cursor ->
+                val idCol = cursor.getColumnIndex(DownloadManager.COLUMN_ID)
+                val titleCol = cursor.getColumnIndex(DownloadManager.COLUMN_TITLE)
+                val uriCol = cursor.getColumnIndex(DownloadManager.COLUMN_URI)
+                val statusCol = cursor.getColumnIndex(DownloadManager.COLUMN_STATUS)
+                val downloadedCol = cursor.getColumnIndex(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR)
+                val totalCol = cursor.getColumnIndex(DownloadManager.COLUMN_TOTAL_SIZE_BYTES)
+                val localCol = cursor.getColumnIndex(DownloadManager.COLUMN_LOCAL_URI)
+                while (cursor.moveToNext()) {
+                    result.add(DownloadEntry(
+                        cursor.getLong(idCol), cursor.getString(titleCol) ?: "Download",
+                        cursor.getString(uriCol) ?: "", cursor.getInt(statusCol),
+                        cursor.getLong(downloadedCol), cursor.getLong(totalCol),
+                        if (localCol >= 0 && !cursor.isNull(localCol)) cursor.getString(localCol) else null
+                    ))
+                }
+            }
+        }
+        downloadEntries = result.sortedByDescending { it.id }
+    }
+
+    fun downloadCurrent() {
+        val url = currentUrl; if (url.isBlank()) return
+        runCatching {
+            val request = DownloadManager.Request(Uri.parse(url)).setTitle(pageTitle).setDescription("Downloading with LITE Browser")
+                .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, Uri.parse(url).lastPathSegment?.take(100) ?: "lite-download")
+            (context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager).enqueue(request)
+            refreshDownloads()
+            dialog = "downloads"
+        }.onFailure { android.widget.Toast.makeText(context, "Download could not be started", android.widget.Toast.LENGTH_SHORT).show() }
+    }
+
+    Scaffold(topBar = {
+        TopAppBar(title = { Text("LITE Browser", fontWeight = FontWeight.SemiBold) }, actions = {
+            IconButton(onClick = { dialog = "bookmarks" }) { Icon(Icons.Default.Bookmarks, "Bookmarks") }
+            IconButton(onClick = { dialog = "tabs" }) { Icon(Icons.Default.Tab, "Tabs") }
+            IconButton(onClick = { refreshDownloads(); dialog = "downloads" }) { Icon(Icons.Default.Download, "Downloads") }
+            IconButton(onClick = { dialog = "settings" }) { Icon(Icons.Default.Settings, "Settings") }
+        })
+    }, bottomBar = {
+        NavigationBar {
+            NavigationBarItem(selected = false, onClick = { if (currentUrl.isNotBlank()) navigate(currentUrl, false) }, icon = { Icon(Icons.Default.Refresh, null) }, label = { Text("Reload") })
+            NavigationBarItem(selected = false, onClick = { if (currentUrl.isNotBlank()) saveBookmarks((bookmarks.toList() + currentUrl).distinct()) }, icon = { Icon(Icons.Default.BookmarkAdd, null) }, label = { Text("Save") })
+            NavigationBarItem(selected = false, onClick = { dialog = "history" }, icon = { Icon(Icons.Default.History, null) }, label = { Text("History") })
+            NavigationBarItem(selected = false, onClick = { refreshDownloads(); if (currentUrl.isNotBlank()) downloadCurrent() else dialog = "downloads" }, icon = { Icon(Icons.Default.Download, null) }, label = { Text("Downloads") })
+            NavigationBarItem(selected = incognito, onClick = { incognito = !incognito }, icon = { Icon(Icons.Default.VisibilityOff, null) }, label = { Text(if (incognito) "Private ON" else "Private") })
+        }
+    }) { padding ->
+        Column(Modifier.fillMaxSize().padding(padding).padding(horizontal = 12.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                OutlinedTextField(value = address, onValueChange = { address = it }, modifier = Modifier.weight(1f), singleLine = true,
+                    shape = RoundedCornerShape(24.dp), placeholder = { Text("Search or enter address") }, leadingIcon = { Icon(Icons.Default.Search, null) },
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go), keyboardActions = KeyboardActions(onGo = { navigate(address) }))
+                FilledIconButton(onClick = { navigate(address) }, enabled = address.isNotBlank()) { Icon(Icons.Default.ArrowForward, "Go") }
+                IconButton(onClick = { addTab() }) { Icon(Icons.Default.Add, "New tab") }
+            }
+            if (incognito) Text("Private browsing — pages won't be added to history", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelSmall)
+            if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
+            if (currentUrl.isBlank()) {
+                Column(Modifier.fillMaxSize().padding(top = 20.dp).background(Color(home.background.toInt())).padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(home.title, style = MaterialTheme.typography.headlineMedium, color = Color(accent.toInt()), fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.height(8.dp)); Text(home.subtitle, color = Color(accent.toInt()))
+                    Spacer(Modifier.height(24.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilledTonalButton(onClick = { dialog = "bookmarks" }) { Icon(Icons.Default.Bookmarks, null); Text("Bookmarks") }
+                        FilledTonalButton(onClick = { dialog = "history" }) { Icon(Icons.Default.History, null); Text("History") }
+                    }
+                    Spacer(Modifier.height(10.dp)); Text("Homepage is configured in res/xml/homepage.xml", style = MaterialTheme.typography.labelSmall)
+                }
+            } else {
+                Text(pageTitle, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, modifier = Modifier.padding(vertical = 8.dp))
+                Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())) {
+                    val bitmap = pageBitmap
+                    if (bitmap != null) Image(bitmap.asImageBitmap(), pageTitle, Modifier.fillMaxWidth().aspectRatio(bitmap.width.toFloat() / bitmap.height.toFloat()), contentScale = ContentScale.FillBounds)
+                    else Text(pageText)
+                    pageImages.forEach { image -> Spacer(Modifier.height(8.dp)); Image(image.asImageBitmap(), null, Modifier.fillMaxWidth().heightIn(max = 320.dp), contentScale = ContentScale.Fit) }
+                }
+            }
+        }
+    }
+
+    if (dialog.isNotEmpty()) AlertDialog(onDismissRequest = { dialog = "" }, title = { Text(when (dialog) { "tabs" -> "Tabs (${tabs.size})"; "bookmarks" -> "Bookmarks"; "history" -> "History"; "downloads" -> "Downloads"; else -> "Settings & Privacy" }) },
+        text = {
+            when (dialog) {
+                "tabs" -> LazyColumn(Modifier.heightIn(max = 360.dp)) {
+                    items(tabs, key = { it.id }) { tab -> Row(Modifier.fillMaxWidth().clickable { selectTab(tab); dialog = "" }.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(tab.title, Modifier.weight(1f), maxLines = 1); TextButton(onClick = { if (tabs.size > 1) { tabs = tabs.filterNot { it.id == tab.id }; if (activeId == tab.id) selectTab(tabs.first()) } else { tabs = listOf(TabState(nextId++)); activeId = tabs.first().id; currentUrl = ""; address = ""; pageTitle = home.title }; }) { Text("Close") }
+                    } }
+                    item { TextButton(onClick = { addTab(); dialog = "" }) { Text("+ New tab") } }
+                }
+                "bookmarks", "history" -> {
+                    val entries: List<String> = if (dialog == "bookmarks") bookmarks.toList() else history.toList()
+                    LazyColumn(Modifier.heightIn(max = 360.dp)) {
+                        if (entries.isEmpty()) item { Text("Nothing saved yet.") }
+                        items(items = entries, key = { item -> item }) { item: String -> Row(Modifier.fillMaxWidth().clickable { dialog = ""; navigate(item) }.padding(vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text(item, Modifier.weight(1f), maxLines = 2, style = MaterialTheme.typography.bodySmall)
+                            if (dialog == "bookmarks") TextButton(onClick = { saveBookmarks(bookmarks.filterNot { it == item }) }) { Text("Remove") }
+                        } }
+                    }
+                }
+                "downloads" -> {
+                    Column(Modifier.heightIn(max = 460.dp)) {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Text("${downloadEntries.size} items", Modifier.weight(1f), style = MaterialTheme.typography.labelMedium)
+                            TextButton(onClick = { refreshDownloads() }) { Icon(Icons.Default.Refresh, null); Text("Refresh") }
+                        }
+                        if (downloadEntries.isEmpty()) {
+                            Column(Modifier.fillMaxWidth().padding(vertical = 32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                                Icon(Icons.Default.DownloadForOffline, null, Modifier.size(42.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Spacer(Modifier.height(8.dp))
+                                Text("No downloads yet", style = MaterialTheme.typography.titleMedium)
+                                Text("Files you download will appear here.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        } else {
+                            LazyColumn {
+                                items(downloadEntries, key = { it.id }) { entry ->
+                                    val statusText = when (entry.status) {
+                                        DownloadManager.STATUS_PENDING -> "Queued"
+                                        DownloadManager.STATUS_RUNNING -> "Downloading"
+                                        DownloadManager.STATUS_PAUSED -> "Paused"
+                                        DownloadManager.STATUS_SUCCESSFUL -> "Completed"
+                                        DownloadManager.STATUS_FAILED -> "Failed"
+                                        else -> "Unknown"
+                                    }
+                                    val progress = if (entry.total > 0) (entry.downloaded.toFloat() / entry.total.toFloat()).coerceIn(0f, 1f) else 0f
+                                    Column(Modifier.fillMaxWidth().padding(vertical = 10.dp)) {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Icon(
+                                                if (entry.status == DownloadManager.STATUS_SUCCESSFUL) Icons.Default.InsertDriveFile else Icons.Default.Downloading,
+                                                null, tint = MaterialTheme.colorScheme.primary
+                                            )
+                                            Spacer(Modifier.width(10.dp))
+                                            Column(Modifier.weight(1f)) {
+                                                Text(entry.title, maxLines = 1, style = MaterialTheme.typography.titleSmall)
+                                                Text(statusText, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
+                                            }
+                                            if (entry.status == DownloadManager.STATUS_SUCCESSFUL && !entry.localUri.isNullOrBlank()) {
+                                                IconButton(onClick = {
+                                                    runCatching {
+                                                        val uri = Uri.parse(entry.localUri)
+                                                        val mime = context.contentResolver.getType(uri) ?: "*/*"
+                                                        context.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, mime).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+                                                    }.onFailure { android.widget.Toast.makeText(context, "No app can open this file", android.widget.Toast.LENGTH_SHORT).show() }
+                                                }) { Icon(Icons.Default.OpenInNew, "Open file") }
+                                            }
+                                            IconButton(onClick = {
+                                                (context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager).remove(entry.id)
+                                                refreshDownloads()
+                                            }) { Icon(Icons.Default.DeleteOutline, "Remove download") }
+                                        }
+                                        if (entry.status == DownloadManager.STATUS_RUNNING || entry.status == DownloadManager.STATUS_PENDING || entry.status == DownloadManager.STATUS_PAUSED) {
+                                            LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth().padding(start = 34.dp, top = 8.dp))
+                                        }
+                                        val sizeLabel = if (entry.total > 0) "${android.text.format.Formatter.formatShortFileSize(context, entry.downloaded)} / ${android.text.format.Formatter.formatShortFileSize(context, entry.total)}" else if (entry.downloaded > 0) android.text.format.Formatter.formatShortFileSize(context, entry.downloaded) else "Size unknown"
+                                        Text(sizeLabel, Modifier.padding(start = 34.dp, top = 3.dp), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        HorizontalDivider()
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                else -> Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
+                    Row(verticalAlignment = Alignment.CenterVertically) { Text("Dark theme", Modifier.weight(1f)); Switch(darkMode, { darkMode = it; settings.edit().putBoolean("dark", it).apply(); (context as? ComponentActivity)?.recreate() }) }
+                    Text("Homepage accent color", style = MaterialTheme.typography.titleSmall)
+                    val colors = listOf(0xFF3867D6L, 0xFF00897BL, 0xFF8E44ADL, 0xFFE67E22L, 0xFFC0392BL, 0xFF263238L)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { colors.forEach { color -> Surface(Modifier.size(34.dp).clickable { accent = color; settings.edit().putLong("accent", color).apply() }, shape = RoundedCornerShape(50), color = Color(color), border = if (accent == color) androidx.compose.foundation.BorderStroke(3.dp, MaterialTheme.colorScheme.onSurface) else null) {} } }
+                    Spacer(Modifier.height(12.dp)); Text("Privacy", style = MaterialTheme.typography.titleSmall)
+                    Text("Private browsing prevents new pages from being added to local history. Bookmarks remain available.", style = MaterialTheme.typography.bodySmall)
+                    TextButton(onClick = { saveHistory(emptyList()); runCatching { context.cacheDir.deleteRecursively() }; android.widget.Toast.makeText(context, "History and app cache cleared", android.widget.Toast.LENGTH_SHORT).show() }) { Text("Clear history & cache") }
+                    Text("Downloads are saved in the device Downloads folder.", style = MaterialTheme.typography.bodySmall)
+                    Text("JavaScript runtime: ${if (jsAvailable) "available" else "not available"}", style = MaterialTheme.typography.labelSmall)
+                }
+            }
+        }, confirmButton = { TextButton(onClick = { dialog = "" }) { Text("Done") } })
+}
+
+private suspend fun loadPageImages(html: String, baseUrl: String): List<Bitmap> {
+    val urls = Regex("(?is)<img\\b[^>]*?src\\s*=\\s*['\"]([^'\"]+)['\"]").findAll(html).map { it.groupValues[1] }.distinct().take(8).toList()
+    return urls.mapNotNull { raw -> runCatching {
+        val url = URL(URL(baseUrl), raw)
+        withContext(Dispatchers.IO) {
+            val connection = url.openConnection().apply { connectTimeout = 6000; readTimeout = 8000; setRequestProperty("User-Agent", "LITE-Browser/0.1.0") }
+            connection.getInputStream().use { input ->
+                val out = java.io.ByteArrayOutputStream(); val buffer = ByteArray(8192); var total = 0
+                while (true) { val n = input.read(buffer); if (n <= 0) break; total += n; if (total > 5 * 1024 * 1024) break; out.write(buffer, 0, n) }
+                val bytes = out.toByteArray(); BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+            }
+        }
+    }.getOrNull() }
+}
