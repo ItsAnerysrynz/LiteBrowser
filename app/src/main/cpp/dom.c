@@ -63,13 +63,47 @@ static void parse_attributes(Node *n, const char *s) {
     }
 }
 
-static int is_void(const char *t){return ci_eq(t,"img")||ci_eq(t,"br")||ci_eq(t,"hr")||ci_eq(t,"meta")||ci_eq(t,"link")||ci_eq(t,"input")||ci_eq(t,"area")||ci_eq(t,"source")||ci_eq(t,"wbr");}
+static int is_void(const char *t){
+    return ci_eq(t,"area")||ci_eq(t,"base")||ci_eq(t,"br")||ci_eq(t,"col")||
+        ci_eq(t,"embed")||ci_eq(t,"hr")||ci_eq(t,"img")||ci_eq(t,"input")||
+        ci_eq(t,"link")||ci_eq(t,"meta")||ci_eq(t,"param")||ci_eq(t,"source")||
+        ci_eq(t,"track")||ci_eq(t,"wbr");
+}
+static void append_utf8(char *out,size_t *at,unsigned cp){
+    if(cp<=0x7f)out[(*at)++]=(char)cp;
+    else if(cp<=0x7ff){out[(*at)++]=(char)(0xc0|(cp>>6));out[(*at)++]=(char)(0x80|(cp&63));}
+    else if(cp<=0xffff){out[(*at)++]=(char)(0xe0|(cp>>12));out[(*at)++]=(char)(0x80|((cp>>6)&63));out[(*at)++]=(char)(0x80|(cp&63));}
+    else if(cp<=0x10ffff){out[(*at)++]=(char)(0xf0|(cp>>18));out[(*at)++]=(char)(0x80|((cp>>12)&63));out[(*at)++]=(char)(0x80|((cp>>6)&63));out[(*at)++]=(char)(0x80|(cp&63));}
+}
+static char *decode_entities(const char *src,size_t len){
+    char *out=(char*)calloc(len*4+1,1);if(!out)return NULL;size_t at=0;
+    for(size_t i=0;i<len;){
+        if(src[i]=='&'){
+            size_t j=i+1;while(j<len&&j-i<=12&&src[j]!=';'&&!isspace((unsigned char)src[j])&&src[j]!='&')j++;
+            unsigned cp=0;int known=1;
+            if(j<len&&src[j]==';'){
+                size_t n=j-i-1;const char *e=src+i+1;
+                if(n==3&&!strncasecmp(e,"amp",3))cp='&';else if(n==2&&!strncasecmp(e,"lt",2))cp='<';
+                else if(n==2&&!strncasecmp(e,"gt",2))cp='>';else if(n==4&&!strncasecmp(e,"quot",4))cp='"';
+                else if(n==4&&!strncasecmp(e,"apos",4))cp='\'';else if(n==4&&!strncasecmp(e,"nbsp",4))cp=0xa0;
+                else if(n>1&&e[0]=='#'){
+                    char *end=NULL;unsigned long v=(e[1]=='x'||e[1]=='X')?strtoul(e+2,&end,16):strtoul(e+1,&end,10);
+                    if(end==src+j&&v>0&&v<=0x10ffff)cp=(unsigned)v;else known=0;
+                }else known=0;
+                if(known){append_utf8(out,&at,cp);i=j+1;continue;}
+            }
+        }
+        out[at++]=src[i++];
+    }
+    out[at]=0;return out;
+}
 Node *dom_parse(const char *html) {
     Node *root=node_new("document"), *cur=root; const char *p=html;
     while(p&&*p){
         if(*p=='<'){
-            if(!strncmp(p,"<!--",4)){const char *e=strstr(p+4,"-->");p=e?e+3:p+4;continue;}
+            if(!strncmp(p,"<!--",4)){const char *e=strstr(p+4,"-->");p=e?e+3:p+strlen(p);continue;}
             const char *e=strchr(p,'>'); if(!e)break;
+            if(p[1]=='!'||p[1]=='?'){p=e+1;continue;}
             if(p[1]=='/'){
                 const char *a=p+2;while(a<e&&isspace((unsigned char)*a))a++;
                 const char *b=a;while(b<e&&!isspace((unsigned char)*b)&&*b!='>')b++;
@@ -86,12 +120,12 @@ Node *dom_parse(const char *html) {
             n->src=attr_value(q,"src"); n->alt=attr_value(q,"alt");
             parse_attributes(n, q);
             add_child(cur,n);
-            if(!is_void(n->tag)&&!(e>p&&e[-1]=='/'))cur=n;
+            const char *tail=e;while(tail>p&&isspace((unsigned char)tail[-1]))tail--;if(!is_void(n->tag)&&!(tail>p&&tail[-1]=='/'))cur=n;
             p=e+1;
         } else {
             const char *e=strchr(p,'<'); if(!e)e=p+strlen(p);
             int nonspace=0; for(const char *t=p;t<e;t++)if(!isspace((unsigned char)*t)){nonspace=1;break;}
-            if(nonspace){Node *n=node_new("#text"); n->text=dup_range(p,(size_t)(e-p)); add_child(cur,n);}
+            if(nonspace){Node *n=node_new("#text"); n->text=decode_entities(p,(size_t)(e-p)); add_child(cur,n);}
             p=e;
         }
     }

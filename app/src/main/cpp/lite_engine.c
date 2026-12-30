@@ -37,3 +37,14 @@ Java_id_litebrowser_MainActivity_nativeRender(JNIEnv *env,jobject thiz,jstring i
  }
  dom_free(root);if(s)(*env)->ReleaseStringUTFChars(env,input,s);AndroidBitmap_unlockPixels(env,bitmap);return bitmap;
 }
+
+JNIEXPORT jint JNICALL
+Java_id_litebrowser_MainActivity_nativeMeasureHeight(JNIEnv *env,jobject thiz,jstring input,jint width){
+ (void)thiz;if(width<1||width>4096)return 1;
+ const char*s=(*env)->GetStringUTFChars(env,input,0);
+ Node*root=dom_parse(s?s:"");css_apply(root,width);layout_tree(root,width);
+ int height=root?root->h:1;
+ if(root){for(Node*c=root->first;c;c=c->next){int bottom=c->y+c->h;if(bottom>height)height=bottom;}}
+ if(height<1)height=1;if(height>8192)height=8192;
+ dom_free(root);if(s)(*env)->ReleaseStringUTFChars(env,input,s);return height;
+}

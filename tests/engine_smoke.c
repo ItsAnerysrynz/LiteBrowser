@@ -37,6 +37,13 @@ int main(void) {
  assert(card->color==0xff00ff00u);assert(card->translate_x==3&&card->translate_y==4);
  dom_free(root);
 
+
+ /* HTML declaration skipping, void elements, and common character references. */
+ root=dom_parse("<!doctype html><html><body><p>A&amp;B &lt; C&nbsp; &#169;</p><img src='x.png'><input disabled /></body></html>");
+ assert(root);Node *entity=dom_query_selector(root,"p");assert(entity);
+ char *decoded=dom_text_content(entity);assert(decoded&&strcmp(decoded,"A&B < C\xc2\xa0 \xc2\xa9")==0);free(decoded);
+ assert(dom_query_selector(root,"img")&&dom_query_selector(root,"input"));dom_free(root);
+
  /* Native DOM mutation, attributes, traversal, and selector smoke coverage. */
  root=dom_parse("<main id='app' data-mode='fast'><section class='panel'><p class='copy'>Hello <b>DOM</b></p></section></main>");
  assert(root);

@@ -52,6 +52,7 @@ private data class DownloadEntry(
 class MainActivity : ComponentActivity() {
     external fun nativeExtractText(html: String): String
     external fun nativeRender(html: String, width: Int, height: Int): Bitmap
+    external fun nativeMeasureHeight(html: String, width: Int): Int
     external fun nativeHasJavaScript(): Boolean
     external fun nativeEvaluateJavaScript(source: String): String
     external fun nativeEvaluateJavaScriptForHtml(html: String, source: String): String
@@ -61,7 +62,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         runCatching { android.net.http.HttpResponseCache.install(cacheDir.resolve("http-cache"), 20L * 1024L * 1024L) }
-        setContent { LiteTheme { BrowserScreen(::nativeExtractText, ::nativeRender, ::nativeHasJavaScript) } }
+        setContent { LiteTheme { BrowserScreen(::nativeExtractText, ::nativeRender, ::nativeMeasureHeight, ::nativeHasJavaScript) } }
     }
 }
 
@@ -99,7 +100,7 @@ private fun LiteTheme(content: @Composable () -> Unit) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun BrowserScreen(extract: (String) -> String, render: (String, Int, Int) -> Bitmap, hasJavaScript: () -> Boolean) {
+private fun BrowserScreen(extract: (String) -> String, render: (String, Int, Int) -> Bitmap, measureHeight: (String, Int) -> Int, hasJavaScript: () -> Boolean) {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("lite_browser", Context.MODE_PRIVATE) }
     val settings = remember { context.getSharedPreferences("lite_settings", Context.MODE_PRIVATE) }
@@ -139,18 +140,13 @@ private fun BrowserScreen(extract: (String) -> String, render: (String, Int, Int
         address = target; loading = true
         scope.launch {
             try {
-                val html = withContext(Dispatchers.IO) {
-                    val conn = (URL(target).openConnection() as HttpURLConnection).apply {
-                        connectTimeout = 10000; readTimeout = 15000; instanceFollowRedirects = true
-                        setRequestProperty("User-Agent", "LITE-Browser/0.1.0")
-                        setRequestProperty("Accept", "text/html,application/xhtml+xml,image/webp,*/*")
-                    }
-                    try { conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText().take(4 * 1024 * 1024) } }
-                    finally { conn.disconnect() }
-                }
+                val rawHtml = withContext(Dispatchers.IO) { fetchTextResource(target, 4 * 1024 * 1024) }
+                // Resolve ordinary external stylesheets before the native CSS parser runs.
+                val html = withContext(Dispatchers.IO) { inlineExternalStylesheets(rawHtml, target) }
+                val images = loadPageImages(html, target)
                 val text = withContext(Dispatchers.Default) { runCatching { extract(html) }.getOrNull().orEmpty().ifBlank { "No readable text found." } }
                 val title = Regex("(?is)<title[^>]*>(.*?)</title>").find(html)?.groupValues?.get(1)?.trim()?.take(180) ?: target
-                currentUrl = target; pageTitle = title; pageText = text; pageBitmap = null; pageHtml = html; pageImages = emptyList()
+                currentUrl = target; pageTitle = title; pageText = text; pageBitmap = null; pageHtml = html; pageImages = images
                 tabs = tabs.map { if (it.id == activeId) it.copy(url = target, title = title, text = text) else it }
                 if (addToHistory && !incognito) saveHistory((listOf(target) + history.filterNot { it == target }).take(500))
             } catch (_: Exception) {
@@ -204,29 +200,33 @@ private fun BrowserScreen(extract: (String) -> String, render: (String, Int, Int
         }.onFailure { android.widget.Toast.makeText(context, "Download could not be started", android.widget.Toast.LENGTH_SHORT).show() }
     }
 
-    Scaffold(topBar = {
-        TopAppBar(title = { Text("LITE Browser", fontWeight = FontWeight.SemiBold) }, actions = {
-            IconButton(onClick = { dialog = "bookmarks" }) { Icon(Icons.Default.Bookmarks, "Bookmarks") }
-            IconButton(onClick = { dialog = "tabs" }) { Icon(Icons.Default.Tab, "Tabs") }
-            IconButton(onClick = { refreshDownloads(); dialog = "downloads" }) { Icon(Icons.Default.Download, "Downloads") }
-            IconButton(onClick = { dialog = "settings" }) { Icon(Icons.Default.Settings, "Settings") }
-        })
-    }, bottomBar = {
-        NavigationBar {
-            NavigationBarItem(selected = false, onClick = { if (currentUrl.isNotBlank()) navigate(currentUrl, false) }, icon = { Icon(Icons.Default.Refresh, null) }, label = { Text("Reload") })
-            NavigationBarItem(selected = false, onClick = { if (currentUrl.isNotBlank()) saveBookmarks((bookmarks + currentUrl).distinct()) }, icon = { Icon(Icons.Default.BookmarkAdd, null) }, label = { Text("Save") })
-            NavigationBarItem(selected = false, onClick = { dialog = "history" }, icon = { Icon(Icons.Default.History, null) }, label = { Text("History") })
-            NavigationBarItem(selected = false, onClick = { refreshDownloads(); if (currentUrl.isNotBlank()) downloadCurrent() else dialog = "downloads" }, icon = { Icon(Icons.Default.Download, null) }, label = { Text("Downloads") })
-            NavigationBarItem(selected = incognito, onClick = { incognito = !incognito }, icon = { Icon(Icons.Default.VisibilityOff, null) }, label = { Text(if (incognito) "Private ON" else "Private") })
+    Scaffold(
+        topBar = {
+            CenterAlignedTopAppBar(
+                title = { Text("LITE", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold) },
+                actions = {
+                    IconButton(onClick = { dialog = "tabs" }) { Icon(Icons.Default.Tab, "Tabs") }
+                    IconButton(onClick = { dialog = "bookmarks" }) { Icon(Icons.Default.BookmarkBorder, "Bookmarks") }
+                    IconButton(onClick = { dialog = "settings" }) { Icon(Icons.Default.MoreVert, "More") }
+                }
+            )
+        },
+        bottomBar = {
+            BottomAppBar(containerColor = MaterialTheme.colorScheme.surface, tonalElevation = 1.dp) {
+                IconButton(onClick = { if (currentUrl.isNotBlank()) navigate(currentUrl, false) }, modifier = Modifier.weight(1f)) { Icon(Icons.Default.Refresh, "Reload") }
+                IconButton(onClick = { if (currentUrl.isNotBlank()) saveBookmarks((bookmarks + currentUrl).distinct()) }, modifier = Modifier.weight(1f)) { Icon(Icons.Default.BookmarkAdd, "Save bookmark") }
+                IconButton(onClick = { dialog = "history" }, modifier = Modifier.weight(1f)) { Icon(Icons.Default.History, "History") }
+                IconButton(onClick = { refreshDownloads(); dialog = "downloads" }, modifier = Modifier.weight(1f)) { Icon(Icons.Default.Download, "Downloads") }
+                IconButton(onClick = { incognito = !incognito }, modifier = Modifier.weight(1f)) { Icon(if (incognito) Icons.Default.VisibilityOff else Icons.Default.Visibility, "Private browsing", tint = if (incognito) MaterialTheme.colorScheme.primary else LocalContentColor.current) }
+            }
         }
-    }) { padding ->
+    ) { padding ->
         Column(Modifier.fillMaxSize().padding(padding).padding(horizontal = 12.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                OutlinedTextField(value = address, onValueChange = { address = it }, modifier = Modifier.weight(1f), singleLine = true,
-                    shape = RoundedCornerShape(24.dp), placeholder = { Text("Search or enter address") }, leadingIcon = { Icon(Icons.Default.Search, null) },
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 4.dp, bottom = 6.dp)) {
+                OutlinedTextField(value = address, onValueChange = { address = it }, modifier = Modifier.weight(1f).heightIn(min = 52.dp), singleLine = true,
+                    shape = RoundedCornerShape(18.dp), placeholder = { Text("Search or enter address", style = MaterialTheme.typography.bodyMedium) }, leadingIcon = { Icon(Icons.Default.Search, null) },
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go), keyboardActions = KeyboardActions(onGo = { navigate(address) }))
                 FilledIconButton(onClick = { navigate(address) }, enabled = address.isNotBlank()) { Icon(Icons.Default.ArrowForward, "Go") }
-                IconButton(onClick = { addTab() }) { Icon(Icons.Default.Add, "New tab") }
             }
             if (incognito) Text("Private browsing — pages won't be added to history", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelSmall)
             if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -242,13 +242,13 @@ private fun BrowserScreen(extract: (String) -> String, render: (String, Int, Int
                     Spacer(Modifier.height(10.dp)); Text("Homepage is configured in res/xml/homepage.xml", style = MaterialTheme.typography.labelSmall)
                 }
             } else {
-                Text(pageTitle, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, modifier = Modifier.padding(vertical = 8.dp))
+                Text(pageTitle, style = MaterialTheme.typography.labelLarge, maxLines = 1, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(start = 4.dp, bottom = 5.dp))
                 val density = androidx.compose.ui.platform.LocalDensity.current
                 BoxWithConstraints(
                     modifier = Modifier.weight(1f).fillMaxWidth()
                 ) {
                     val viewportWidth = with(density) { maxWidth.roundToPx().coerceAtLeast(1) }
-                    val viewportHeight = 8192
+                    val viewportHeight = remember(pageHtml, viewportWidth) { runCatching { measureHeight(pageHtml, viewportWidth).coerceIn(1, 8192) }.getOrDefault(2048) }
                     val renderedPage by produceState<Bitmap?>(
                         initialValue = null,
                         key1 = pageHtml,
@@ -270,6 +270,11 @@ private fun BrowserScreen(extract: (String) -> String, render: (String, Int, Int
                                 contentScale = ContentScale.FillBounds,
                                 modifier = Modifier.fillMaxWidth().height(imageHeight)
                             )
+                            // Image decoding is now part of navigation; native DOM image positioning is a later engine milestone.
+                            pageImages.forEachIndexed { index, bitmap ->
+                                Image(bitmap = bitmap.asImageBitmap(), contentDescription = "Page image ${index + 1}",
+                                    contentScale = ContentScale.Fit, modifier = Modifier.fillMaxWidth().wrapContentHeight())
+                            }
                         }
                     } else if (pageHtml.isNotBlank()) {
                         Text("Unable to render this page with the native engine.", modifier = Modifier.padding(16.dp))
@@ -373,6 +378,34 @@ private fun BrowserScreen(extract: (String) -> String, render: (String, Int, Int
                 }
             }
         }, confirmButton = { TextButton(onClick = { dialog = "" }) { Text("Done") } })
+}
+
+private suspend fun fetchTextResource(rawUrl: String, limit: Int): String = withContext(Dispatchers.IO) {
+    val connection = (URL(rawUrl).openConnection() as HttpURLConnection).apply {
+        connectTimeout = 10000; readTimeout = 15000; instanceFollowRedirects = true
+        setRequestProperty("User-Agent", "LITE-Browser/0.1.0")
+        setRequestProperty("Accept", "text/html,application/xhtml+xml,text/css,*/*")
+    }
+    try {
+        connection.inputStream.bufferedReader(Charsets.UTF_8).use { reader ->
+            val out = StringBuilder(); val buffer = CharArray(8192); var total = 0
+            while (true) { val n = reader.read(buffer); if (n < 0) break; total += n; if (total > limit) break; out.append(buffer, 0, n) }
+            out.toString()
+        }
+    } finally { connection.disconnect() }
+}
+
+private suspend fun inlineExternalStylesheets(html: String, baseUrl: String): String {
+    val links = Regex("(?is)<link\\b(?=[^>]*\\brel\\s*=\\s*['\"]?stylesheet['\"]?)[^>]*>").findAll(html).toList().take(12)
+    if (links.isEmpty()) return html
+    var result = html
+    for (match in links) {
+        val href = Regex("(?is)\\bhref\\s*=\\s*(['\"])(.*?)\\1").find(match.value)?.groupValues?.get(2) ?: continue
+        val css = runCatching { fetchTextResource(URL(URL(baseUrl), href).toString(), 512 * 1024) }.getOrNull() ?: continue
+        val safeCss = css.replace("</style", "<\\/style", ignoreCase = true)
+        result = result.replace(match.value, "<style>\n$safeCss\n</style>")
+    }
+    return result
 }
 
 private suspend fun loadPageImages(html: String, baseUrl: String): List<Bitmap> {

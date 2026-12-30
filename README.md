@@ -197,3 +197,16 @@ is separately supplied and enabled.
 The native selector matcher now supports compound selectors, descendant/child/adjacent-sibling combinators, selected structural pseudo-classes, basic attribute selectors, specificity ordering, and `!important`. See `docs/CSS_SELECTORS_CASCADE.md` for the exact supported subset.
 
 An optional QuickJS bridge exposes an initial `document` and wrapped Node/Element API when QuickJS source is supplied and `LITE_WITH_QUICKJS=ON` is enabled. The default build does not bundle QuickJS, and the current evaluation bridge does not persist DOM mutations into the rendered page. See `docs/JAVASCRIPT_DOM_API.md`.
+
+
+## Rendering and browser UI iteration
+
+This iteration improves the native rendering pipeline without adding Chromium or Android WebView:
+
+- The HTML tokenizer now skips doctype/processing declarations, recognizes the full common void-element set, tolerates whitespace before self-closing slashes, and decodes common named/numeric character references in text nodes.
+- The Android loader resolves and fetches up to 12 ordinary external `rel=stylesheet` links (each capped at 512 KiB) and injects the CSS into the document before native parsing. Relative stylesheet URLs are resolved against the final page URL.
+- Native layout is measured before bitmap allocation, so pages no longer always allocate an 8192-pixel-tall bitmap. Height remains capped at 8192 pixels.
+- Page images are fetched and decoded with bounded count/size and displayed after the native page bitmap. **Their exact DOM positions are not yet preserved**; inline image painting in the native layout tree remains future work.
+- Browser chrome is simplified: compact LITE header, one address field, fewer visible controls, and an icon-only bottom toolbar.
+
+Remaining important gaps: this is still not an HTML5 tree-builder (no full foster parenting/adoption-agency algorithm, implied element insertion, robust malformed-markup recovery, or complete entity table). The text rasterizer remains a tiny bitmap font, not a Unicode shaping engine. QuickJS is still optional and not bundled; page scripts are not executed as part of navigation, and JavaScript DOM changes are not synchronized to rendering. The CSS engine remains a deliberately limited subset. Android APK build and on-device rendering have not been verified in this environment.
