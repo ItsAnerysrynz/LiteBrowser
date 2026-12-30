@@ -68,3 +68,18 @@ gcc -std=gnu11 -Wall -Wextra -Iapp/src/main/cpp \
 ## Architecture
 
 HTML input → C DOM → CSS subset → C layout → C ARGB rasterizer → Android Bitmap → Compose UI.
+
+## Browser features (v0.1.0)
+
+- Bookmarks and browsing history are stored locally using app preferences.
+- Multiple in-memory tabs can be opened, selected, and closed.
+- Downloads are handed to Android DownloadManager and saved in the system Downloads folder.
+- Settings include dark theme, homepage accent color, and clearing history/app cache.
+- Private browsing does not add newly visited pages to local history.
+- Homepage content and default colors are configured in `app/src/main/res/xml/homepage.xml`.
+
+### Customize the homepage
+
+Edit `app/src/main/res/xml/homepage.xml` and change the `title`, `subtitle`, `backgroundColor`, or `accentColor` attributes. Colors use Android hex color syntax, for example `#FF3867D6`. The accent color can also be changed from the in-app Settings screen; that choice is saved locally and takes precedence over the XML default.
+
+The project version remains `0.1.0`.
