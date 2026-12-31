@@ -103,8 +103,11 @@ class MainActivity : ComponentActivity() {
     fun dispatchPageTap(xCss: Float, yCss: Float) = pageRuntime.dispatchTap(xCss, yCss)
 
     companion object {
-        init {
+        private val nativeLoadError: String? = runCatching {
             System.loadLibrary("liteengine")
+            null
+        }.getOrElse { error ->
+            "${error.javaClass.simpleName}: ${error.message ?: "native library could not be loaded"}"
         }
     }
 
@@ -128,10 +131,17 @@ class MainActivity : ComponentActivity() {
             var accent by remember { mutableLongStateOf(settings.getLong("accent", defaultAccent)) }
             LiteTheme(darkMode = darkMode, accent = accent) {
                 BrowserScreen(
-                    extract = ::nativeExtractText,
-                    render = ::nativeRender,
-                    measureHeight = ::nativeMeasureHeight,
-                    hasJavaScript = ::nativeHasJavaScript,
+                    extract = { html -> if (nativeLoadError == null) nativeExtractText(html) else "" },
+                    render = { html, width, height ->
+                        if (nativeLoadError == null) nativeRender(html, width, height)
+                        else throw IllegalStateException(nativeLoadError)
+                    },
+                    measureHeight = { html, width ->
+                        if (nativeLoadError == null) nativeMeasureHeight(html, width)
+                        else 1
+                    },
+                    hasJavaScript = { nativeLoadError == null && nativeHasJavaScript() },
+                    nativeEngineError = nativeLoadError,
                     executeJavaScript = { html, url, changed, nav ->
                         executePageJavaScript(html, url, changed, nav)
                     },
@@ -369,6 +379,7 @@ private fun BrowserScreen(
     render: (String, Int, Int) -> Bitmap,
     measureHeight: (String, Int) -> Int,
     hasJavaScript: () -> Boolean,
+    nativeEngineError: String?,
     executeJavaScript: suspend (String, String, (String) -> Unit, (String) -> Unit) -> String,
     dispatchTap: (Float, Float) -> Unit,
     darkMode: Boolean,
@@ -773,10 +784,18 @@ private fun BrowserScreen(
                             }
                         }
                     } else if (pageHtml.isNotBlank()) {
-                        Text(
-                            "Unable to render this page with the native engine.",
-                            modifier = Modifier.padding(16.dp)
-                        )
+                        Column(Modifier.padding(16.dp)) {
+                            Text(
+                                if (nativeEngineError == null) {
+                                    "Unable to render this page with the native engine."
+                                } else {
+                                    "Unable to start the native engine."
+                                }
+                            )
+                            nativeEngineError?.let {
+                                Text(it, style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
                     }
                 }
             }

@@ -494,7 +494,7 @@ static void declaration(Node *n, char *k, char *v) {
                 p++;
             if (!*p || *p == ',')
                 break;
-            const char *begin = p, *finish = p;
+            const char *begin = p, *finish;
             if (!strncasecmp(p, "rgba(", 5) || !strncasecmp(p, "rgb(", 4)) {
                 finish = strchr(p, ')');
                 if (finish)
@@ -1267,7 +1267,6 @@ static int selector_match(Node *n, const char *selector, int *specificity) {
             if (p > start && count < 31) {
                 *p = 0;
                 parts[count++] = start;
-                start = p + 1;
             }
             if (count > 0 && (c == '>' || c == '+'))
                 comb[count - 1] = c;

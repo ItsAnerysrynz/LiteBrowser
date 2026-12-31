@@ -29,14 +29,28 @@ jobs:
           java-version: '21'
 
       - name: Install C compiler
-        run: sudo apt-get update && sudo apt-get install -y gcc
+        run: sudo apt-get update && sudo apt-get install -y gcc cppcheck
+
+      - name: Run Cppcheck
+        run: >-
+          cppcheck --enable=warning,performance,portability
+          --std=c11 --inline-suppr --suppress=missingIncludeSystem
+          --error-exitcode=1
+          -I app/src/main/cpp
+          app/src/main/cpp/dom.c
+          app/src/main/cpp/css.c
+          app/src/main/cpp/layout.c
+          app/src/main/cpp/renderer.c
+          app/src/main/cpp/lite_engine.c
+          app/src/main/cpp/js_bridge.c
+          app/src/main/cpp/image_bridge.c
 
       - name: Build native smoke test
         run: >-
           QJS_DIR="app/src/main/cpp/external/quickjs" &&
           if [ -f "$QJS_DIR/quickjs.c" ]; then
-            QJS_FLAGS="-DLITE_WITH_QUICKJS=1 -DCONFIG_VERSION=\"2025-09-13\" -I$QJS_DIR";
-            QJS_SRCS="$QJS_DIR/quickjs.c $QJS_DIR/libregexp.c $QJS_DIR/libunicode.c $QJS_DIR/cutils.c $QJS_DIR/libbf.c";
+            QJS_FLAGS="-DLITE_WITH_QUICKJS=1 -I$QJS_DIR";
+            QJS_SRCS="$QJS_DIR/quickjs.c $QJS_DIR/libregexp.c $QJS_DIR/libunicode.c $QJS_DIR/dtoa.c $QJS_DIR/quickjs-wasm.c";
           else
             QJS_FLAGS="";
             QJS_SRCS="";

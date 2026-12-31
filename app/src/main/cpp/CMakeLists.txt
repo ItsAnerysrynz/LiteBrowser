@@ -15,16 +15,14 @@ else()
     option(LITE_WITH_FREETYPE "Build vendored FreeType" OFF)
 endif()
 
-if(LITE_WITH_QUICKJS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/external/quickjs/quickjs.c")
-    set(QJS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/external/quickjs")
-    add_library(litequickjs STATIC
-        ${QJS_DIR}/quickjs.c ${QJS_DIR}/libregexp.c ${QJS_DIR}/libunicode.c
-        ${QJS_DIR}/cutils.c ${QJS_DIR}/libbf.c)
-    target_include_directories(litequickjs PUBLIC ${QJS_DIR})
-    target_compile_definitions(litequickjs PRIVATE CONFIG_VERSION="2025-09-13")
+if(LITE_WITH_QUICKJS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/external/quickjs/CMakeLists.txt")
+    set(QJS_BUILD_LIBC OFF CACHE BOOL "" FORCE)
+    set(QJS_ENABLE_INSTALL OFF CACHE BOOL "" FORCE)
+    set(QJS_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+    set(QJS_BUILD_CLI_STATIC OFF CACHE BOOL "" FORCE)
+    add_subdirectory(external/quickjs EXCLUDE_FROM_ALL)
     target_compile_definitions(liteengine PRIVATE LITE_WITH_QUICKJS=1)
-    target_include_directories(liteengine PRIVATE ${QJS_DIR})
-    target_link_libraries(liteengine litequickjs m)
+    target_link_libraries(liteengine qjs)
 endif()
 
 if(LITE_WITH_FREETYPE AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/external/freetype/CMakeLists.txt")

@@ -12,7 +12,9 @@ static JSValue wrap_node(JSContext *ctx, Node *node);
 static Node *unwrap_node(JSContext *ctx, JSValueConst value) {
     return JS_GetOpaque(value, lite_node_class_id);
 }
-static JSValue node_get_text(JSContext *ctx, JSValueConst self) {
+static JSValue node_get_text(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
+    (void)argc;
+    (void)argv;
     Node *n = unwrap_node(ctx, self);
     if (!n)
         return JS_ThrowTypeError(ctx, "Invalid Node");
@@ -21,7 +23,10 @@ static JSValue node_get_text(JSContext *ctx, JSValueConst self) {
     free(text);
     return out;
 }
-static JSValue node_set_text(JSContext *ctx, JSValueConst self, JSValueConst value) {
+static JSValue node_set_text(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
+    if (argc < 1)
+        return JS_ThrowTypeError(ctx, "setter expects a value");
+    JSValueConst value = argv[0];
     Node *n = unwrap_node(ctx, self);
     if (!n)
         return JS_ThrowTypeError(ctx, "Invalid Node");
@@ -32,15 +37,22 @@ static JSValue node_set_text(JSContext *ctx, JSValueConst self, JSValueConst val
     JS_FreeCString(ctx, s);
     return JS_UNDEFINED;
 }
-static JSValue node_get_tag(JSContext *ctx, JSValueConst self) {
+static JSValue node_get_tag(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
+    (void)argc;
+    (void)argv;
     Node *n = unwrap_node(ctx, self);
     return JS_NewString(ctx, n && n->tag ? n->tag : "");
 }
-static JSValue node_get_id(JSContext *ctx, JSValueConst self) {
+static JSValue node_get_id(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
+    (void)argc;
+    (void)argv;
     Node *n = unwrap_node(ctx, self);
     return JS_NewString(ctx, n && n->id ? n->id : "");
 }
-static JSValue node_set_id(JSContext *ctx, JSValueConst self, JSValueConst v) {
+static JSValue node_set_id(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
+    if (argc < 1)
+        return JS_ThrowTypeError(ctx, "setter expects a value");
+    JSValueConst v = argv[0];
     Node *n = unwrap_node(ctx, self);
     const char *s = JS_ToCString(ctx, v);
     if (!n || !s) {
@@ -52,11 +64,16 @@ static JSValue node_set_id(JSContext *ctx, JSValueConst self, JSValueConst v) {
     JS_FreeCString(ctx, s);
     return JS_UNDEFINED;
 }
-static JSValue node_get_class(JSContext *ctx, JSValueConst self) {
+static JSValue node_get_class(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
+    (void)argc;
+    (void)argv;
     Node *n = unwrap_node(ctx, self);
     return JS_NewString(ctx, n && n->cls ? n->cls : "");
 }
-static JSValue node_set_class(JSContext *ctx, JSValueConst self, JSValueConst v) {
+static JSValue node_set_class(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
+    if (argc < 1)
+        return JS_ThrowTypeError(ctx, "setter expects a value");
+    JSValueConst v = argv[0];
     Node *n = unwrap_node(ctx, self);
     const char *s = JS_ToCString(ctx, v);
     if (!n || !s) {
@@ -68,15 +85,21 @@ static JSValue node_set_class(JSContext *ctx, JSValueConst self, JSValueConst v)
     JS_FreeCString(ctx, s);
     return JS_UNDEFINED;
 }
-static JSValue node_get_parent(JSContext *ctx, JSValueConst self) {
+static JSValue node_get_parent(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
+    (void)argc;
+    (void)argv;
     Node *n = unwrap_node(ctx, self);
     return n && n->parent ? wrap_node(ctx, n->parent) : JS_NULL;
 }
-static JSValue node_get_first(JSContext *ctx, JSValueConst self) {
+static JSValue node_get_first(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
+    (void)argc;
+    (void)argv;
     Node *n = unwrap_node(ctx, self);
     return n && n->first ? wrap_node(ctx, n->first) : JS_NULL;
 }
-static JSValue node_get_next(JSContext *ctx, JSValueConst self) {
+static JSValue node_get_next(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
+    (void)argc;
+    (void)argv;
     Node *n = unwrap_node(ctx, self);
     return n && n->next ? wrap_node(ctx, n->next) : JS_NULL;
 }
@@ -231,7 +254,9 @@ int lite_js_bind_dom(void *opaque_ctx, Node *root) {
     lite_document_root = root;
     JSRuntime *rt = JS_GetRuntime(ctx);
     if (!lite_node_class_ready) {
-        JS_NewClassID(&lite_node_class_id);
+        lite_node_class_id = JS_NewClassID(rt, &lite_node_class_id);
+        if (!lite_node_class_id)
+            return 0;
         lite_node_class_ready = 1;
     }
     if (JS_NewClass(rt, lite_node_class_id, &node_class) < 0)
@@ -251,33 +276,33 @@ int lite_js_bind_dom(void *opaque_ctx, Node *root) {
                       JS_NewCFunction(ctx, node_query_all, "querySelectorAll", 1));
     JS_DefinePropertyGetSet(
         ctx, proto, JS_NewAtom(ctx, "textContent"),
-        JS_NewCFunction2(ctx, node_get_text, "get textContent", 0, JS_CFUNC_getter, 0),
-        JS_NewCFunction2(ctx, node_set_text, "set textContent", 1, JS_CFUNC_setter, 0),
+        JS_NewCFunction(ctx, node_get_text, "get textContent", 0),
+        JS_NewCFunction(ctx, node_set_text, "set textContent", 1),
         JS_PROP_CONFIGURABLE);
     JS_DefinePropertyGetSet(
         ctx, proto, JS_NewAtom(ctx, "tagName"),
-        JS_NewCFunction2(ctx, node_get_tag, "get tagName", 0, JS_CFUNC_getter, 0), JS_UNDEFINED,
+        JS_NewCFunction(ctx, node_get_tag, "get tagName", 0), JS_UNDEFINED,
         JS_PROP_CONFIGURABLE);
     JS_DefinePropertyGetSet(ctx, proto, JS_NewAtom(ctx, "id"),
-                            JS_NewCFunction2(ctx, node_get_id, "get id", 0, JS_CFUNC_getter, 0),
-                            JS_NewCFunction2(ctx, node_set_id, "set id", 1, JS_CFUNC_setter, 0),
+                            JS_NewCFunction(ctx, node_get_id, "get id", 0),
+                            JS_NewCFunction(ctx, node_set_id, "set id", 1),
                             JS_PROP_CONFIGURABLE);
     JS_DefinePropertyGetSet(
         ctx, proto, JS_NewAtom(ctx, "className"),
-        JS_NewCFunction2(ctx, node_get_class, "get className", 0, JS_CFUNC_getter, 0),
-        JS_NewCFunction2(ctx, node_set_class, "set className", 1, JS_CFUNC_setter, 0),
+        JS_NewCFunction(ctx, node_get_class, "get className", 0),
+        JS_NewCFunction(ctx, node_set_class, "set className", 1),
         JS_PROP_CONFIGURABLE);
     JS_DefinePropertyGetSet(
         ctx, proto, JS_NewAtom(ctx, "parentNode"),
-        JS_NewCFunction2(ctx, node_get_parent, "get parentNode", 0, JS_CFUNC_getter, 0),
+        JS_NewCFunction(ctx, node_get_parent, "get parentNode", 0),
         JS_UNDEFINED, JS_PROP_CONFIGURABLE);
     JS_DefinePropertyGetSet(
         ctx, proto, JS_NewAtom(ctx, "firstChild"),
-        JS_NewCFunction2(ctx, node_get_first, "get firstChild", 0, JS_CFUNC_getter, 0),
+        JS_NewCFunction(ctx, node_get_first, "get firstChild", 0),
         JS_UNDEFINED, JS_PROP_CONFIGURABLE);
     JS_DefinePropertyGetSet(
         ctx, proto, JS_NewAtom(ctx, "nextSibling"),
-        JS_NewCFunction2(ctx, node_get_next, "get nextSibling", 0, JS_CFUNC_getter, 0),
+        JS_NewCFunction(ctx, node_get_next, "get nextSibling", 0),
         JS_UNDEFINED, JS_PROP_CONFIGURABLE);
     JS_SetClassProto(ctx, lite_node_class_id, proto);
     JSValue doc = JS_NewObject(ctx);
