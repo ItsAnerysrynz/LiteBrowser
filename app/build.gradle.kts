@@ -15,7 +15,12 @@ android {
         targetSdk = 36
         versionCode = 10000
         versionName = "0.1.0"
-        externalNativeBuild { cmake { cppFlags += "-std=c11" } }
+        externalNativeBuild {
+            cmake {
+                cppFlags += "-std=c11"
+                arguments("-DLITE_WITH_QUICKJS=ON", "-DLITE_WITH_FREETYPE=ON")
+            }
+        }
     }
     buildFeatures { compose = true }
     externalNativeBuild { cmake { path = file("src/main/cpp/CMakeLists.txt") } }

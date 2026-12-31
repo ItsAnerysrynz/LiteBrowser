@@ -329,9 +329,10 @@ JNIEXPORT jstring JNICALL Java_id_litebrowser_MainActivity_nativeEvaluateJavaScr
     if (out)
         JS_FreeCString(ctx, out);
     JS_FreeValue(ctx, v);
-    dom_free(root);
+    JS_RunGC(rt);
     JS_FreeContext(ctx);
     JS_FreeRuntime(rt);
+    dom_free(root);
     (*env)->ReleaseStringUTFChars(env, source, src);
     return result;
 #else
@@ -356,6 +357,7 @@ JNIEXPORT jstring JNICALL Java_id_litebrowser_MainActivity_nativeEvaluateJavaScr
     if (out)
         JS_FreeCString(ctx, out);
     JS_FreeValue(ctx, value);
+    JS_RunGC(rt);
     JS_FreeContext(ctx);
     JS_FreeRuntime(rt);
     dom_free(root);
