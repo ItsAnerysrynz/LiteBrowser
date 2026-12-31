@@ -77,7 +77,7 @@ jobs:
           gradle-version: '8.11.1'
 
       - name: Build APK
-        run: gradle --no-daemon :app:assembleDebug -DLITE_WITH_QUICKJS=ON
+        run: gradle --no-daemon :app:assembleDebug -DLITE_WITH_QUICKJS=ON -DLITE_WITH_FREETYPE=ON
 
       - name: Upload debug APK
         uses: actions/upload-artifact@v4
