@@ -14,7 +14,7 @@ static int utf8_width_cp(unsigned int cp,int fs){
     int base=fs*3/5;if(base<5)base=5;
     if(cp==' '||cp=='i'||cp=='l'||cp=='I'||cp=='!'||cp=='.'||cp==','||cp==':'||cp==';'||cp=='|'||cp=='\'' )return base/2>2?base/2:3;
     if(cp=='m'||cp=='w'||cp=='M'||cp=='W'||cp=='@'||cp=='%')return base+base/2;
-    if(cp>=0x2e80)return fs; /* CJK and full-width fallback */
+    if(cp>=0x2e80)return fs; 
     if(cp>=0x300&&cp<=0x36f)return 0;
     return base;
 }
@@ -31,7 +31,8 @@ static int text_height(const char *s,int fs,int maxw){
     }return lines*(fs+fs/3+3);
 }
 static int layout(Node*n,int x,int y,int avail);
-static int visible_child(const Node*c){return !c->display_none&&c->display!=LITE_DISPLAY_NONE;}
+static int displayed_child(const Node*c){return !c->display_none&&c->display!=LITE_DISPLAY_NONE;}
+static int visible_child(const Node*c){return displayed_child(c)&&c->position!=LITE_POSITION_ABSOLUTE&&c->position!=LITE_POSITION_FIXED;}
 
 static int intrinsic_width(Node*n){
     if(!n)return 0;if(!strcmp(n->tag,"#text"))return text_width(n->text,n->font_size);
@@ -52,13 +53,14 @@ static int layout_flex_line(Node*n,Node**items,int*bases,int count,int innerx,in
     return maxh;
 }
 static int layout_flex(Node*n,int innerx,int cy,int innerw){
-    int col=n->flex_direction==1,gap=col?n->row_gap:n->column_gap;
+    int col=n->flex_direction==1||n->flex_direction==3,reverse=n->flex_direction==2||n->flex_direction==3,gap=col?n->row_gap:n->column_gap;
     Node *items[512];int bases[512],count=0;
     for(Node*c=n->first;c&&count<512;c=c->next)if(visible_child(c)){
         int basis=c->flex_basis>=0?c->flex_basis:c->width>0?c->width:c->width_percent>0?innerw*c->width_percent/100:intrinsic_width(c);
         if(basis<1)basis=1;items[count]=c;bases[count]=basis;count++;
     }
     if(!count)return 0;
+    if(reverse){for(int i=0;i<count/2;i++){Node*t=items[i];items[i]=items[count-1-i];items[count-1-i]=t;}}
     if(col){int yy=cy;for(int i=0;i<count;i++){Node*c=items[i];int h=layout(c,innerx,yy,innerw);yy+=h+(i+1<count?gap:0);}return yy-cy;}
     int totalh=0,start=0;
     while(start<count){int end=start,used=0;while(end<count){int next=bases[end]+(end>start?n->column_gap:0);if(n->flex_wrap&&end>start&&used+next>innerw)break;used+=next;end++;}
@@ -77,7 +79,7 @@ static int layout_grid(Node*n,int innerx,int cy,int innerw){
     int yy=cy;for(int r=0;r<rows;r++){int xx=innerx;for(int col=0;col<cols;col++){int idx=n->grid_auto_flow?col*rows+r:r*cols+col;if(idx<count){items[idx]->x=xx;items[idx]->y=yy;}xx+=tracks[col]+n->column_gap;}yy+=rowh[r]+(r+1<rows?n->row_gap:0);}return yy-cy;
 }
 static int layout(Node*n,int x,int y,int avail){
-    if(!visible_child(n)){n->x=x;n->y=y;n->w=n->h=0;return 0;}
+    if(!displayed_child(n)){n->x=x;n->y=y;n->w=n->h=0;return 0;}
     int ml=n->margin_left,mr=n->margin_right,mt=n->margin_top,mb=n->margin_bottom;
     int pl=n->padding_left,pr=n->padding_right,pt=n->padding_top,pb=n->padding_bottom,b=n->border_width;
     int extras=pl+pr+2*b;
@@ -92,7 +94,11 @@ static int layout(Node*n,int x,int y,int avail){
     if(n->w<1)n->w=1;
     int contentw=n->w-extras;if(contentw<1)contentw=1;
     if(!strcmp(n->tag,"#text")){
-        int natural=text_width(n->text,n->font_size);n->w=clampi(natural,1,avail);n->h=text_height(n->text,n->font_size,n->w);return n->h+mt+mb;
+        int natural=text_width(n->text,n->font_size);if(n->letter_spacing){int chars=0;for(const unsigned char*q=(const unsigned char*)(n->text?n->text:"");*q;q++)if((*q&0xc0)!=0x80)chars++;natural+=chars*n->letter_spacing;}
+        int nowrap=n->parent&&n->parent->white_space;n->w=nowrap?natural:clampi(natural,1,avail);n->h=text_height(n->text,n->font_size,n->w);
+        if(n->line_height>0){int base=n->font_size+n->font_size/3+3;int lines=base>0?(n->h+base-1)/base:1;n->h=lines*n->line_height;}
+        if(n->parent&&n->parent->text_align){int only_text=n->parent->first==n&&n->parent->last==n;if(only_text){if(n->parent->text_align==1)n->x=n->parent->content_x+(n->parent->content_w-n->w)/2;else if(n->parent->text_align==2)n->x=n->parent->content_x+n->parent->content_w-n->w;}}
+        return n->h+mt+mb;
     }
     n->content_x=n->x+b+pl;n->content_y=n->y+b+pt;n->content_w=contentw;
     int content_h=0;
@@ -103,8 +109,8 @@ static int layout(Node*n,int x,int y,int avail){
         for(Node*c=n->first;c;c=c->next){if(!visible_child(c))continue;
             int isblock=block_tag(c->tag)||c->display==LITE_DISPLAY_BLOCK||c->display==LITE_DISPLAY_FLEX||c->display==LITE_DISPLAY_GRID;
             if(isblock){if(line_h){content_h+=line_h;line_h=0;inline_x=n->content_x;}int ch=layout(c,n->content_x,n->content_y+content_h,contentw);content_h+=ch;}
-            else {int remaining=n->content_x+contentw-inline_x;if(remaining<1){content_h+=line_h;line_h=0;inline_x=n->content_x;remaining=contentw;}
-                layout(c,inline_x,n->content_y+content_h,remaining);if(c->w>remaining&&inline_x>n->content_x){content_h+=line_h;line_h=0;inline_x=n->content_x;layout(c,inline_x,n->content_y+content_h,contentw);}inline_x+=c->w;if(c->h>line_h)line_h=c->h;}
+            else {int remaining=n->content_x+contentw-inline_x;if(remaining<1&&!n->white_space){content_h+=line_h;line_h=0;inline_x=n->content_x;remaining=contentw;}
+                layout(c,inline_x,n->content_y+content_h,remaining>0?remaining:contentw);if(c->w>remaining&&inline_x>n->content_x&&!n->white_space){content_h+=line_h;line_h=0;inline_x=n->content_x;layout(c,inline_x,n->content_y+content_h,contentw);}inline_x+=c->w;if(c->h>line_h)line_h=c->h;}
         }
         content_h+=line_h;
     }
@@ -115,7 +121,16 @@ static int layout(Node*n,int x,int y,int avail){
     if(n->max_height>0){int mh=n->box_sizing?n->max_height:n->max_height+pt+pb+2*b;if(css_h>mh)css_h=mh;}
     if(css_h< n->font_size+pt+pb+2*b)css_h=n->font_size+pt+pb+2*b;
     n->h=css_h+mt+mb;
-    if(n->position==LITE_POSITION_RELATIVE){n->x+=2;n->y+=2;}
+    
+    for(Node *c=n->first;c;c=c->next)if(!c->display_none&&c->display!=LITE_DISPLAY_NONE&&
+        (c->position==LITE_POSITION_ABSOLUTE||c->position==LITE_POSITION_FIXED)){
+        layout(c,n->content_x,n->content_y,n->content_w);
+        if(c->has_left)c->x=n->content_x+c->offset_left;
+        else if(c->has_right)c->x=n->content_x+n->content_w-c->offset_right-c->w;
+        if(c->has_top)c->y=n->content_y+c->offset_top;
+        else if(c->has_bottom)c->y=n->content_y+n->content_h-c->offset_bottom-c->h;
+    }
+    if(n->position==LITE_POSITION_RELATIVE){if(n->has_left)n->x+=n->offset_left;else if(n->has_right)n->x-=n->offset_right;if(n->has_top)n->y+=n->offset_top;else if(n->has_bottom)n->y-=n->offset_bottom;}
     n->x+=n->translate_x;n->y+=n->translate_y;
     if(n->scale_x!=100){int nw=n->w*n->scale_x/100;n->x-=(nw-n->w)/2;n->w=nw;}
     if(n->scale_y!=100){int nh=n->h*n->scale_y/100;n->y-=(nh-n->h)/2;n->h=nh;}

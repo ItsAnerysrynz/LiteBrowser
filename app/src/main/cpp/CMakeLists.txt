@@ -32,5 +32,5 @@ endif()
 
 find_library(log-lib log)
 find_library(jnigraphics-lib jnigraphics)
-target_link_libraries(liteengine ${log-lib} ${jnigraphics-lib})
+target_link_libraries(liteengine ${log-lib} ${jnigraphics-lib} m)
 target_compile_options(liteengine PRIVATE -Wall -Wextra -Wno-unused-parameter)

@@ -37,14 +37,31 @@ int main(void) {
  assert(card->color==0xff00ff00u);assert(card->translate_x==3&&card->translate_y==4);
  dom_free(root);
 
+ 
+ root=dom_parse("<style>:root{--fallback:#00ff00}.box{--space:clamp(1rem,4vw,3rem);padding:var(--space);color:var(--missing,var(--fallback));width:min(100% - 2 * 24px,1320px);background:rgba(255,0,0,.5)}@media (prefers-color-scheme:dark){.box{color:#ffffff}}.anchor{position:relative;width:100px;height:100px}.floating{position:absolute;top:10px;right:5px;width:20px;height:10px}</style><div class='box'></div><div class='anchor'><i class='floating'></i></div>");
+ css_set_color_scheme(0);css_apply(root,320);layout_tree(root,320);
+ Node *modern=dom_query_selector(root,".box");assert(modern&&modern->padding_top==16&&modern->w==304&&modern->content_w==272&&modern->color==0xff00ff00u);
+ assert(modern->background==0x7fff0000u);
+ Node *anchor=dom_query_selector(root,".anchor"),*floating=dom_query_selector(root,".floating");
+ assert(anchor&&floating&&floating->x==anchor->content_x+75&&floating->y==anchor->content_y+10);
+ css_set_color_scheme(1);css_apply(root,320);modern=dom_query_selector(root,".box");assert(modern&&modern->color==0xffffffffu);
+ css_set_color_scheme(0);dom_free(root);
+ root=dom_parse("<style>.mq{color:red}@media (width<=767px){.mq{color:blue}}@media (width>=768px) and (width<=959px){.mq{background:green}}</style><div class='mq'></div>");
+ css_apply(root,700);Node *mq=dom_query_selector(root,".mq");assert(mq&&mq->color==0xff0000ffu);
+ css_apply(root,800);mq=dom_query_selector(root,".mq");assert(mq&&mq->background==0xff008000u);
+ dom_free(root);
+ root=dom_parse("<style>.gradient{background-image:linear-gradient(120deg,rgba(236,74,79,.9) 0%,rgb(247,134,46) 100%);box-shadow:0 8px 24px rgba(22,33,58,.14)}</style><div class='gradient'></div>");
+ css_apply(root,360);Node *gradient=dom_query_selector(root,".gradient");assert(gradient&&gradient->has_gradient&&gradient->gradient_angle==120);
+ assert(gradient->shadow_x==0&&gradient->shadow_y==8&&gradient->shadow_blur==24&&gradient->shadow_color==0x2316213au);
+ dom_free(root);
 
- /* HTML declaration skipping, void elements, and common character references. */
+ 
  root=dom_parse("<!doctype html><html><body><p>A&amp;B &lt; C&nbsp; &#169;</p><img src='x.png'><input disabled /></body></html>");
  assert(root);Node *entity=dom_query_selector(root,"p");assert(entity);
  char *decoded=dom_text_content(entity);assert(decoded&&strcmp(decoded,"A&B < C\xc2\xa0 \xc2\xa9")==0);free(decoded);
  assert(dom_query_selector(root,"img")&&dom_query_selector(root,"input"));dom_free(root);
 
- /* Native DOM mutation, attributes, traversal, and selector smoke coverage. */
+ 
  root=dom_parse("<main id='app' data-mode='fast'><section class='panel'><p class='copy'>Hello <b>DOM</b></p></section></main>");
  assert(root);
  Node *app=dom_get_element_by_id(root,"app"); assert(app);
@@ -65,7 +82,7 @@ int main(void) {
 
 
 
- /* CSS selector combinators, structural pseudo-classes, specificity and !important. */
+ 
  root=dom_parse("<style>.box p{background-color:blue} .box > p:last-child{background-color:red} div > p:first-child{color:red} #priority{color:green} p{color:black!important}</style><div class='box'><p id='priority'>A</p><p>B</p></div>");
  css_apply(root,360);
  Node *priority=dom_get_element_by_id(root,"priority");
@@ -78,7 +95,7 @@ int main(void) {
  Node *matches[4];assert(dom_query_selector_all(root,".box > p:nth-child(2)",matches,4)==1&&matches[0]==second);
  dom_free(root);
 
- /* Event dispatch: capture -> target -> bubble, once listener is removed. */
+ 
  root=dom_create_element("root");
  Node *parent=dom_create_element("parent"), *target=dom_create_element("target");
  assert(dom_append_child(root,parent)&&dom_append_child(parent,target));
@@ -95,7 +112,7 @@ int main(void) {
  dom_free(root);
 
 
- /* Box model: content-box and border-box sizing, margins, min/max height and overflow parsing. */
+ 
  root=dom_parse("<style>.content{width:100px;height:40px;padding:10px;border:2px solid red;margin:5px;box-sizing:content-box;overflow:hidden}.border{width:100px;height:40px;padding:10px;border:2px solid blue;box-sizing:border-box;min-height:30px;max-height:60px}</style><div class='content'></div><div class='border'></div>");
  css_apply(root,320);layout_tree(root,320);
  Node *content_box=dom_query_selector(root,".content"), *border=dom_query_selector(root,".border");
@@ -105,21 +122,21 @@ int main(void) {
  dom_free(root);
 
 
- /* overflow:hidden clips descendant painting to the element padding box. */
+ 
  root=dom_parse("<div style='width:20px;height:20px;overflow:hidden'><div style='width:60px;height:60px;background:red'></div></div>");
  css_apply(root,100);layout_tree(root,100);uint32_t pixels[100*100];render_bitmap(root,pixels,100,100);
  assert(pixels[10*100+10]==0xffff0000u);
  assert(pixels[40*100+40]==0xffffffffu);
  dom_free(root);
 
- /* Inline formatting wraps adjacent text/inline nodes within available line width. */
+ 
  root=dom_parse("<div style='width:60px'><span>ABCDEFGHIJ</span><span>KLMNOPQRST</span></div>");
  css_apply(root,120);layout_tree(root,120);
  Node *inline_box=dom_query_selector(root,"div");assert(inline_box&&inline_box->content_h>0);
  dom_free(root);
 
 
- /* Flex grow/shrink/basis and cross-axis alignment. */
+ 
  root=dom_parse("<div class='row'><div class='a'>A</div><div class='b'>B</div></div><style>.row{display:flex;width:300px;align-items:center;gap:10px}.a{flex:1 1 80px;height:20px}.b{flex:2 1 80px;height:30px}</style>");
  css_apply(root,360);layout_tree(root,360);
  Node *row=dom_query_selector(root,".row"),*flex_a=dom_query_selector(root,".a"),*bb=dom_query_selector(root,".b");
@@ -127,18 +144,39 @@ int main(void) {
  dom_free(root);
 
 
- /* Flex wrapping creates separate rows instead of shrinking all items onto one line. */
+ 
+ root=dom_parse("<style>.reverse{display:flex;flex-direction:row-reverse;width:200px}.reverse>i{width:30px;height:10px}</style><div class='reverse'><i id='ra'>A</i><i id='rb'>B</i></div>");
+ css_apply(root,240);layout_tree(root,240);Node *ra=dom_get_element_by_id(root,"ra"),*rb=dom_get_element_by_id(root,"rb");
+ assert(ra&&rb&&ra->x>rb->x);dom_free(root);
+
+ 
  root=dom_parse("<style>.wrap{display:flex;flex-wrap:wrap;width:130px;column-gap:5px;row-gap:7px}.wrap>i{flex:0 0 60px;height:18px}</style><div class='wrap'><i>A</i><i>B</i><i>C</i></div>");
  css_apply(root,180);layout_tree(root,180);
  Node *wrapped=dom_query_selector(root,".wrap"),*first_item=dom_query_selector(root,"i"),*third_item=first_item?first_item->next->next:NULL;
  assert(wrapped&&first_item&&third_item&&third_item->y>first_item->y);
  dom_free(root);
 
- /* Proportional UTF-8 text measurement: narrow and wide glyphs differ. */
+ 
+ root=dom_parse("<style>.round{width:40px;height:40px;background:#ff0000;border-radius:12px;opacity:.5;box-shadow:3px 4px 5px #000000}</style><div class='round'></div>");
+ css_apply(root,100);layout_tree(root,100);uint32_t rounded_pixels[100*100];render_bitmap(root,rounded_pixels,100,100);
+ Node *rounded=dom_query_selector(root,".round");assert(rounded&&rounded->border_radius==12&&rounded->opacity==50&&rounded->shadow_blur==5);
+ assert(rounded_pixels[rounded->y*100+rounded->x]==0xffffffffu);
+ assert(rounded_pixels[(rounded->y+20)*100+(rounded->x+20)]!=0xffff0000u);
+ dom_free(root);
+
+ 
  root=dom_parse("<div><span id='n'>iiiiiiii</span><span id='w'>WWWWWWWW</span><span id='u'>Halo 世界</span></div>");
  css_apply(root,360);layout_tree(root,360);
  Node *narrow=dom_get_element_by_id(root,"n"),*wide=dom_get_element_by_id(root,"w"),*unicode=dom_get_element_by_id(root,"u");
  assert(narrow&&wide&&unicode&&narrow->first&&wide->first&&wide->first->w>narrow->first->w&&unicode->first&&unicode->first->h>0);
+ dom_free(root);
+
+ 
+ root=dom_parse("<style>.device-font{font-family:'Noto Sans',sans-serif;font-weight:650;font-variation-settings:'wght' 650, 'wdth' 92}</style><p class='device-font'>Unicode 世界</p>");
+ css_apply(root,320);Node *device_font=dom_query_selector(root,".device-font");
+ assert(device_font&&device_font->font_family&&strstr(device_font->font_family,"Noto Sans"));
+ assert(device_font->font_weight==650&&device_font->font_variation&&strstr(device_font->font_variation,"wdth"));
+ assert(device_font->first&&device_font->first->font_family&&device_font->first->font_variation);
  dom_free(root);
  puts("LITE engine smoke test: PASS");return 0;
 }

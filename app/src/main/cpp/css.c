@@ -5,6 +5,7 @@
 #include <ctype.h>
 #include <stdio.h>
 #include <pthread.h>
+#include <math.h>
 
 typedef struct Rule { char *selector, *declarations; int specificity, order; struct Rule *next; } Rule;
 typedef struct PseudoRule { char *selector, *declarations; int after; struct PseudoRule *next; } PseudoRule;
@@ -14,6 +15,8 @@ static int rule_order;
 static int active_viewport_width = 360;
 static pthread_mutex_t css_mutex = PTHREAD_MUTEX_INITIALIZER;
 static int important_pass = 0;
+static int system_dark_scheme = 0;
+void css_set_color_scheme(int dark){system_dark_scheme=dark!=0;}
 
 static char *trim(char *s) {
     while (isspace((unsigned char)*s)) s++;
@@ -30,15 +33,45 @@ static char *dup_trim(const char *s,size_t n) {
     char *t=trim(p); if(t!=p) memmove(p,t,strlen(t)+1);
     return p;
 }
+typedef struct { const char *p; int ok; } MathParser;
+static double math_sum(MathParser *m);
+static void math_ws(MathParser *m){while(isspace((unsigned char)*m->p))m->p++;}
+static double math_primary(MathParser *m){
+    math_ws(m);
+    if(*m->p=='('){m->p++;double x=math_sum(m);math_ws(m);if(*m->p==')')m->p++;else m->ok=0;return x;}
+    if(isalpha((unsigned char)*m->p)){
+        char fn[16]={0};int i=0;while(isalpha((unsigned char)*m->p)&&i<15)fn[i++]=*m->p++;
+        math_ws(m);if(*m->p!='('){m->ok=0;return 0;}m->p++;
+        if(!strcasecmp(fn,"calc")){double x=math_sum(m);math_ws(m);if(*m->p==')')m->p++;else m->ok=0;return x;}
+        double a[3]={0,0,0};int n=0;while(n<3){a[n++]=math_sum(m);math_ws(m);if(*m->p==','){m->p++;continue;}break;}
+        if(*m->p==')')m->p++;else m->ok=0;
+        if(!strcasecmp(fn,"min"))return n==2?(a[0]<a[1]?a[0]:a[1]):n==3?fmin(a[0],fmin(a[1],a[2])):a[0];
+        if(!strcasecmp(fn,"max"))return n==2?(a[0]>a[1]?a[0]:a[1]):n==3?fmax(a[0],fmax(a[1],a[2])):a[0];
+        if(!strcasecmp(fn,"clamp")&&n==3)return fmax(a[0],fmin(a[1],a[2]));
+        m->ok=0;return 0;
+    }
+    char *e=NULL;double x=strtod(m->p,&e);if(e==m->p){m->ok=0;return 0;}m->p=e;
+    if(!strncasecmp(m->p,"px",2))m->p+=2;
+    else if(!strncasecmp(m->p,"rem",3)||!strncasecmp(m->p,"em",2)){if(!strncasecmp(m->p,"rem",3))m->p+=3;else m->p+=2;x*=16.0;}
+    else if(!strncasecmp(m->p,"vw",2)){m->p+=2;x*=active_viewport_width/100.0;}
+    else if(!strncasecmp(m->p,"vh",2)){m->p+=2;x*=800.0/100.0;}
+    else if(*m->p=='%'){m->p++;x*=active_viewport_width/100.0;}
+    return x;
+}
+static double math_unary(MathParser *m){math_ws(m);if(*m->p=='+'){m->p++;return math_unary(m);}if(*m->p=='-'){m->p++;return -math_unary(m);}return math_primary(m);}
+static double math_term(MathParser *m){double x=math_unary(m);for(;;){math_ws(m);char op=*m->p;if(op!='*'&&op!='/')break;m->p++;double y=math_unary(m);if(op=='*')x*=y;else if(y!=0)x/=y;else m->ok=0;}return x;}
+static double math_sum(MathParser *m){double x=math_term(m);for(;;){math_ws(m);char op=*m->p;if(op!='+'&&op!='-')break;m->p++;double y=math_term(m);x=op=='+'?x+y:x-y;}return x;}
 static int parse_length(const char *v,int fallback) {
-    while(isspace((unsigned char)*v))v++;
-    if(cieq(v,"auto")||cieq(v,"normal")||cieq(v,"inherit"))return fallback;
-    char *end=NULL; long x=strtol(v,&end,10);
-    if(end==v)return fallback;
-    while(isspace((unsigned char)*end))end++;
-    if(*end && strncasecmp(end,"px",2)!=0 && *end!=';') return fallback;
-    if(x>32767)x=32767; if(x< -32768)x=-32768;
-    return (int)x;
+    if(!v)return fallback;while(isspace((unsigned char)*v))v++;
+    if(cieq(v,"auto")||cieq(v,"normal")||cieq(v,"inherit")||cieq(v,"none")||cieq(v,"max-content")||cieq(v,"min-content"))return fallback;
+    MathParser m={v,1};double x=math_sum(&m);math_ws(&m);
+    while(*m.p==')')m.p++;math_ws(&m);if(*m.p==';')m.p++;
+    if(!m.ok||m.p==v||*m.p)return fallback;
+    if(x>32767)x=32767;if(x< -32768)x=-32768;return (int)(x>=0?x+0.5:x-0.5);
+}
+
+static int parse_length_token(const char *v,int fallback) {
+    char token[96];size_t n=0;while(v&&v[n]&&v[n]!=','&&v[n]!=')'&&!isspace((unsigned char)v[n])&&n<sizeof(token)-1){token[n]=v[n];n++;}token[n]=0;return n?parse_length(token,fallback):fallback;
 }
 
 static int parse_percent(const char *v) {
@@ -53,46 +86,61 @@ static uint32_t parse_gradient_color(const char *v, uint32_t fallback) {
     return parse_color(v, fallback);
 }
 static void parse_gradient(Node *n, const char *v) {
-    const char *g = strstr(v, "linear-gradient(");
-    if (!g) return;
-    g += 15;
-    const char *end = strrchr(g, ')');
-    if (!end) return;
-    char buf[256]; size_t len=(size_t)(end-g); if(len>=sizeof(buf))len=sizeof(buf)-1;
-    memcpy(buf,g,len); buf[len]=0;
-    char *comma=strchr(buf, ',');
-    if(!comma) return;
-    *comma++=0;
-    n->gradient_angle=180;
-    if(strstr(buf,"90deg")) n->gradient_angle=90;
-    else if(strstr(buf,"0deg")) n->gradient_angle=0;
-    char *second=strchr(comma, ','); if(second)*second=0;
-    n->gradient_start=parse_gradient_color(comma,0xffeeeeeeu);
-    if(second) n->gradient_end=parse_gradient_color(second+1,0xff333333u);
-    else n->gradient_end=parse_gradient_color(comma,0xff333333u);
+    const char *g=strstr(v,"linear-gradient(");if(!g)return;g+=16;
+    const char *end=strrchr(g,')');if(!end)return;
+    char buf[512];size_t len=(size_t)(end-g);if(len>=sizeof(buf))len=sizeof(buf)-1;memcpy(buf,g,len);buf[len]=0;
+    int depth=0;char *first_comma=NULL;
+    for(char *p=buf;*p;p++){if(*p=='(')depth++;else if(*p==')'&&depth)depth--;else if(*p==','&&depth==0){first_comma=p;break;}}
+    if(!first_comma)return;
+    *first_comma=0;char *angle=trim(buf);n->gradient_angle=180;
+    if(strstr(angle,"deg")){n->gradient_angle=(int)strtod(angle,NULL);}
+    else if(strstr(angle,"to right"))n->gradient_angle=90;
+    else if(strstr(angle,"to left"))n->gradient_angle=270;
+    else if(strstr(angle,"to top"))n->gradient_angle=0;
+    else if(strstr(angle,"to bottom"))n->gradient_angle=180;
+    char *stops=first_comma+1,*parts[16]={0};int count=0;depth=0;char *start=stops;
+    for(char *p=stops;;p++){if(*p=='(')depth++;else if(*p==')'&&depth)depth--;if((*p==','&&depth==0)||!*p){if(count<16){if(*p)*p=0;parts[count++]=trim(start);}if(!*p)break;start=p+1;}}
+    if(!count)return;
+    n->gradient_start=parse_gradient_color(parts[0],0xffeeeeeeu);
+    n->gradient_end=parse_gradient_color(parts[count-1],0xff333333u);
     n->has_gradient=1;
 }
 
 static uint32_t parse_color(const char *v,uint32_t old) {
     if(!v)return old;
+    while(isspace((unsigned char)*v))v++;
     if(cieq(v,"transparent"))return 0;
-    if(cieq(v,"black"))return 0xff000000u;
-    if(cieq(v,"white"))return 0xffffffffu;
-    if(cieq(v,"red"))return 0xffff0000u;
-    if(cieq(v,"blue"))return 0xff0000ffu;
-    if(cieq(v,"green"))return 0xff008000u;
-    if(cieq(v,"gray")||cieq(v,"grey"))return 0xff808080u;
-    if(cieq(v,"yellow"))return 0xffffff00u;
-    if(cieq(v,"navy"))return 0xff000080u;
-    if(cieq(v,"purple"))return 0xff800080u;
-    if(cieq(v,"silver"))return 0xffc0c0c0u;
+    struct Named { const char *name; uint32_t color; };
+    static const struct Named names[]={
+        {"black",0xff000000u},{"white",0xffffffffu},{"red",0xffff0000u},
+        {"blue",0xff0000ffu},{"green",0xff008000u},{"gray",0xff808080u},
+        {"grey",0xff808080u},{"yellow",0xffffff00u},{"navy",0xff000080u},
+        {"purple",0xff800080u},{"silver",0xffc0c0c0u},{"orange",0xffffa500u},
+        {"tomato",0xffff6347u},{"coral",0xffff7f50u},{"pink",0xffffc0cbu},
+        {"rebeccapurple",0xff663399u}
+    };
+    if(cieq(v,"currentcolor"))return old;
+    for(size_t i=0;i<sizeof(names)/sizeof(names[0]);i++)if(cieq(v,names[i].name))return names[i].color;
     if(*v=='#') {
-        unsigned long n=strtoul(v+1,NULL,16); size_t l=strlen(v+1);
+        unsigned long n=strtoul(v+1,NULL,16);size_t l=strcspn(v+1," \t\r\n,)");
+        if(l==3){unsigned r=(n>>8)&15,g=(n>>4)&15,b=n&15;return 0xff000000u|(r*17u<<16)|(g*17u<<8)|(b*17u);}
+        if(l==4){unsigned r=(n>>12)&15,g=(n>>8)&15,b=(n>>4)&15,a=n&15;return (a*17u<<24)|(r*17u<<16)|(g*17u<<8)|(b*17u);}
         if(l==6)return 0xff000000u|(uint32_t)n;
-        if(l==3){int r=(n>>8)&15,g=(n>>4)&15,b=n&15;return 0xff000000u|(r*17u<<16)|(g*17u<<8)|(b*17u);}
+        if(l==8)return (uint32_t)(((n&255u)<<24)|((n>>24)&255u)<<16|((n>>16)&255u)<<8|((n>>8)&255u));
+    }
+    if(!strncasecmp(v,"rgb(",4)||!strncasecmp(v,"rgba(",5)) {
+        const char *p=strchr(v,'(');if(!p)return old;p++;
+        double c[4]={0,0,0,1};int count=0;
+        while(*p&&*p!=')'&&count<4){while(isspace((unsigned char)*p)||*p==',')p++;if(*p==')'||!*p)break;
+            char *e=NULL;c[count]=strtod(p,&e);if(e==p)break;
+            if(*e=='%')c[count]=c[count]*2.55;
+            p=e;if(*p=='%')p++;count++;while(*p&&*p!=','&&*p!=')')p++;
+        }
+        if(count>=3){unsigned r=(unsigned)(c[0]<0?0:c[0]>255?255:c[0]);unsigned g=(unsigned)(c[1]<0?0:c[1]>255?255:c[1]);unsigned b=(unsigned)(c[2]<0?0:c[2]>255?255:c[2]);unsigned a=(unsigned)(c[3]<0?0:c[3]>1?255:c[3]*255);return (a<<24)|(r<<16)|(g<<8)|b;}
     }
     return old;
 }
+
 static void set_box(int *all,int *top,int *right,int *bottom,int *left,const char *v) {
     char buf[128]; snprintf(buf,sizeof(buf),"%s",v);
     char *tok[4]={0}; int n=0; char *save=NULL;
@@ -119,19 +167,38 @@ static void declaration(Node*n,char*k,char*v) {
         else if(cieq(v,"inline")){n->display_none=0;n->display=LITE_DISPLAY_INLINE;}
     } else if(cieq(k,"color")) n->color=parse_color(v,n->color);
     else if(cieq(k,"background-color")) n->background=parse_color(v,n->background);
-    else if(cieq(k,"background")) {
+    else if(cieq(k,"background")||cieq(k,"background-image")) {
         if(strstr(v,"linear-gradient(")) parse_gradient(n,v);
-        else n->background=parse_color(v,n->background);
+        else if(cieq(k,"background")) n->background=parse_color(v,n->background);
     }
     else if(cieq(k,"border-color")) n->border_color=parse_color(v,n->border_color);
-    else if(cieq(k,"border")||cieq(k,"border-width")) {
-        char *p=v; while(*p&&!isdigit((unsigned char)*p))p++;
-        n->border_width=parse_length(p,n->border_width);
+    else if(cieq(k,"border")||cieq(k,"border-width")||cieq(k,"border-top-width")||cieq(k,"border-right-width")||cieq(k,"border-bottom-width")||cieq(k,"border-left-width")) {
+        char first[48]={0};size_t z=0;while(v[z]&&!isspace((unsigned char)v[z])&&z<sizeof(first)-1){first[z]=v[z];z++;}
+        n->border_width=parse_length(first,n->border_width);
         if(strstr(v,"red"))n->border_color=0xffff0000u;
         else if(strstr(v,"blue"))n->border_color=0xff0000ffu;
         else if(strstr(v,"black"))n->border_color=0xff000000u;
+        else if(strchr(v,'#')||strstr(v,"rgb"))n->border_color=parse_color(strchr(v,'#')?strchr(v,'#'):strstr(v,"rgb"),n->border_color);
+    }
+    else if(cieq(k,"border-top-color")||cieq(k,"border-right-color")||cieq(k,"border-bottom-color")||cieq(k,"border-left-color"))n->border_color=parse_color(v,n->border_color); else if(cieq(k,"border-radius")) {
+        int radius=parse_length(v,n->border_radius); if(radius<0)radius=0; if(radius>512)radius=512; n->border_radius=radius;
+    } else if(cieq(k,"opacity")) {
+        double opacity=strtod(v,NULL); if(opacity<0)opacity=0; if(opacity>1)opacity=1; n->opacity=(int)(opacity*100.0+0.5);
+    } else if(cieq(k,"box-shadow")) {
+        const char *p=v;int values[4]={0,0,0,0},count=0;
+        while(*p){while(isspace((unsigned char)*p))p++;if(!*p||*p==',')break;
+            const char *begin=p,*finish=p;
+            if(!strncasecmp(p,"rgba(",5)||!strncasecmp(p,"rgb(",4)){finish=strchr(p,')');if(finish)finish++;else finish=p+strlen(p);p=finish;}
+            else {while(*p&&!isspace((unsigned char)*p)&&*p!=',')p++;finish=p;}
+            char token[128]={0};size_t z=(size_t)(finish-begin);if(z>=sizeof(token))z=sizeof(token)-1;memcpy(token,begin,z);
+            if(!strcasecmp(token,"inset"))continue;
+            if(token[0]=='#'||!strncasecmp(token,"rgb(",4)||!strncasecmp(token,"rgba(",5)||isalpha((unsigned char)token[0]))n->shadow_color=parse_color(token,n->shadow_color);
+            else if(count<4)values[count++]=parse_length(token,0);
+            if(*p==',')break;
+        }
+        if(count>=2){n->shadow_x=values[0];n->shadow_y=values[1];n->shadow_blur=count>=3?values[2]:0;if(n->shadow_blur<0)n->shadow_blur=0;if(n->shadow_blur>32)n->shadow_blur=32;}
     } else if(cieq(k,"font-size")) n->font_size=parse_length(v,n->font_size);
-    else if(cieq(k,"font-weight")) n->font_weight=(cieq(v,"bold")||atoi(v)>=600)?700:400;
+    else if(cieq(k,"font-weight")){int weight=cieq(v,"normal")?400:cieq(v,"bold")?700:atoi(v);if(weight<100)weight=400;if(weight>900)weight=900;n->font_weight=weight;}
     else if(cieq(k,"text-align")) n->text_align=cieq(v,"center")?1:cieq(v,"right")?2:cieq(v,"justify")?3:0;
     else if(cieq(k,"margin")) set_box(&n->margin,&n->margin_top,&n->margin_right,&n->margin_bottom,&n->margin_left,v);
     else if(cieq(k,"padding")) set_box(&n->padding,&n->padding_top,&n->padding_right,&n->padding_bottom,&n->padding_left,v);
@@ -143,15 +210,23 @@ static void declaration(Node*n,char*k,char*v) {
     else if(cieq(k,"padding-right"))n->padding_right=parse_length(v,n->padding_right);
     else if(cieq(k,"padding-bottom"))n->padding_bottom=parse_length(v,n->padding_bottom);
     else if(cieq(k,"padding-left"))n->padding_left=parse_length(v,n->padding_left);
+    else if(cieq(k,"padding-inline")){int a=parse_length(v,0);n->padding_left=n->padding_right=a;}
+    else if(cieq(k,"padding-block")){int a=parse_length(v,0);n->padding_top=n->padding_bottom=a;}
+    else if(cieq(k,"padding-inline-start"))n->padding_left=parse_length(v,n->padding_left);
+    else if(cieq(k,"padding-inline-end"))n->padding_right=parse_length(v,n->padding_right);
+    else if(cieq(k,"padding-block-start"))n->padding_top=parse_length(v,n->padding_top);
+    else if(cieq(k,"padding-block-end"))n->padding_bottom=parse_length(v,n->padding_bottom);
+    else if(cieq(k,"margin-inline")){int a=parse_length(v,0);n->margin_left=n->margin_right=a;}
+    else if(cieq(k,"margin-block")){int a=parse_length(v,0);n->margin_top=n->margin_bottom=a;}
     else if(cieq(k,"height"))n->height=parse_length(v,n->height);
     else if(cieq(k,"min-height"))n->min_height=parse_length(v,n->min_height);
     else if(cieq(k,"max-height"))n->max_height=parse_length(v,n->max_height);
-    else if(cieq(k,"overflow"))n->overflow=cieq(v,"hidden")||cieq(v,"clip")?1:cieq(v,"scroll")?2:cieq(v,"auto")?3:0;
+    else if(cieq(k,"overflow")||cieq(k,"overflow-x")||cieq(k,"overflow-y"))n->overflow=cieq(v,"hidden")||cieq(v,"clip")?1:cieq(v,"scroll")?2:cieq(v,"auto")?3:0;
     else if(cieq(k,"float"))n->float_mode=cieq(v,"left")?LITE_FLOAT_LEFT:cieq(v,"right")?LITE_FLOAT_RIGHT:LITE_FLOAT_NONE;
     else if(cieq(k,"gap")){n->gap=parse_length(v,n->gap);n->row_gap=n->column_gap=n->gap;}
     else if(cieq(k,"row-gap"))n->row_gap=parse_length(v,n->row_gap);
     else if(cieq(k,"column-gap"))n->column_gap=parse_length(v,n->column_gap);
-    else if(cieq(k,"flex-direction"))n->flex_direction=cieq(v,"column")||cieq(v,"column-reverse")?1:0;
+    else if(cieq(k,"flex-direction"))n->flex_direction=cieq(v,"column")?1:cieq(v,"row-reverse")?2:cieq(v,"column-reverse")?3:0;
     else if(cieq(k,"flex-grow"))n->flex_grow=atoi(v)<0?0:atoi(v);
     else if(cieq(k,"flex-shrink"))n->flex_shrink=atoi(v)<0?0:atoi(v);
     else if(cieq(k,"flex-basis")){int pc=parse_percent(v);n->flex_basis=pc>=0?-2:parse_length(v,-1);if(pc>=0)n->width_percent=pc;}
@@ -159,7 +234,21 @@ static void declaration(Node*n,char*k,char*v) {
     else if(cieq(k,"flex-wrap"))n->flex_wrap=cieq(v,"wrap")||cieq(v,"wrap-reverse");
     else if(cieq(k,"justify-content"))n->justify_content=cieq(v,"center")?1:cieq(v,"flex-end")||cieq(v,"end")?2:cieq(v,"space-between")?3:cieq(v,"space-around")?4:cieq(v,"space-evenly")?5:0;
     else if(cieq(k,"align-items"))n->align_items=cieq(v,"center")?1:cieq(v,"flex-end")?2:cieq(v,"stretch")?3:0;
-    else if(cieq(k,"align-self"))n->align_self=cieq(v,"center")?1:cieq(v,"flex-end")?2:cieq(v,"stretch")?3:0;
+    else if(cieq(k,"align-self"))n->align_self=cieq(v,"center")?1:cieq(v,"flex-end")||cieq(v,"end")?2:cieq(v,"stretch")?3:cieq(v,"baseline")?4:0;
+    else if(cieq(k,"align-content"))n->align_content=cieq(v,"center")?1:cieq(v,"flex-end")||cieq(v,"end")?2:cieq(v,"space-between")?3:cieq(v,"space-around")?4:cieq(v,"stretch")?5:0;
+    else if(cieq(k,"justify-items"))n->justify_items=cieq(v,"center")?1:cieq(v,"end")||cieq(v,"right")?2:cieq(v,"stretch")?3:0;
+    else if(cieq(k,"place-items")){n->justify_items=cieq(v,"center")?1:cieq(v,"end")?2:cieq(v,"stretch")?3:0;n->align_items=n->justify_items;}
+    else if(cieq(k,"grid-template-rows")){
+        n->grid_rows=0;char b[256];snprintf(b,sizeof(b),"%s",v);char *save=NULL;
+        for(char*t=strtok_r(b," \t",&save);t&&n->grid_rows<12;t=strtok_r(NULL," \t",&save)){int i=n->grid_rows++;n->grid_row_tracks[i]=parse_length(t,0);n->grid_row_fr[i]=strstr(t,"fr")?(atoi(t)>0?atoi(t):1):0;}
+        if(strstr(v,"repeat(")){const char*q=strstr(v,"repeat(")+7;int count=atoi(q);const char*comma=strchr(q,',');if(count>0&&count<=12&&comma){const char*e=strchr(comma,')');if(e){char track[32]={0};size_t l=(size_t)(e-comma-1);if(l>31)l=31;memcpy(track,comma+1,l);int val=parse_length(track,0),fr=strstr(track,"fr")?1:0;n->grid_rows=count;for(int i=0;i<count;i++){n->grid_row_tracks[i]=val;n->grid_row_fr[i]=fr;}}}}
+    }
+    else if(cieq(k,"grid-column")){int a=atoi(v);const char*sp=strstr(v,"span");if(sp){n->grid_column_span=atoi(sp+4);if(n->grid_column_span<1)n->grid_column_span=1;}else if(a>0)n->grid_column_start=a;}
+    else if(cieq(k,"grid-row")){int a=atoi(v);const char*sp=strstr(v,"span");if(sp){n->grid_row_span=atoi(sp+4);if(n->grid_row_span<1)n->grid_row_span=1;}else if(a>0)n->grid_row_start=a;}
+    else if(cieq(k,"grid-column-start")){n->grid_column_start=atoi(v);}
+    else if(cieq(k,"grid-column-end")){int a=atoi(v);if(a<0)a=0;n->grid_column_span=a>n->grid_column_start?a-n->grid_column_start:1;}
+    else if(cieq(k,"grid-row-start")){n->grid_row_start=atoi(v);}
+    else if(cieq(k,"grid-row-end")){int a=atoi(v);if(a<0)a=0;n->grid_row_span=a>n->grid_row_start?a-n->grid_row_start:1;}
     else if(cieq(k,"grid-template-columns")){
         n->grid_cols=0;char b[256];snprintf(b,sizeof(b),"%s",v);char *save=NULL;
         for(char*t=strtok_r(b," \t",&save);t&&n->grid_cols<12;t=strtok_r(NULL," \t",&save)){
@@ -175,58 +264,80 @@ static void declaration(Node*n,char*k,char*v) {
     else if(cieq(k,"transform")) {
         const char *p;
         if((p=strstr(v,"translate("))!=NULL) {
-            p+=10; n->translate_x=parse_length(p,0);
-            const char *comma=strchr(p,','); if(comma)n->translate_y=parse_length(comma+1,0);
+            p+=10; n->translate_x=parse_length_token(p,0);
+            const char *comma=strchr(p,','); if(comma)n->translate_y=parse_length_token(comma+1,0);
         }
-        if((p=strstr(v,"translateX("))!=NULL)n->translate_x=parse_length(p+10,0);
-        if((p=strstr(v,"translateY("))!=NULL)n->translate_y=parse_length(p+10,0);
+        if((p=strstr(v,"translateX("))!=NULL)n->translate_x=parse_length_token(p+10,0);
+        if((p=strstr(v,"translateY("))!=NULL)n->translate_y=parse_length_token(p+10,0);
         if((p=strstr(v,"scale("))!=NULL) {
             double a=strtod(p+6,NULL); if(a>0.05&&a<8)n->scale_x=(int)(a*100);
             const char *comma=strchr(p,','); double b=comma?strtod(comma+1,NULL):a;
             if(b>0.05&&b<8)n->scale_y=(int)(b*100);
         }
+        if((p=strstr(v,"matrix("))!=NULL){double a=1,b=0,c=0,d=1,tx=0,ty=0;if(sscanf(p+7,"%lf,%lf,%lf,%lf,%lf,%lf",&a,&b,&c,&d,&tx,&ty)==6){n->scale_x=(int)(a*100);n->scale_y=(int)(d*100);n->translate_x=(int)tx;n->translate_y=(int)ty;}}
     }
     else if(cieq(k,"grid-auto-flow")) n->grid_auto_flow=strstr(v,"column")?1:0;
     else if(cieq(k,"grid-auto-columns")) {n->grid_auto_cols=parse_length(v,0); if(n->grid_auto_cols<0)n->grid_auto_cols=0;}
     else if(cieq(k,"grid-auto-rows")) {n->grid_auto_rows=parse_length(v,0); if(n->grid_auto_rows<0)n->grid_auto_rows=0;}
+    else if(cieq(k,"top")){n->offset_top=parse_length(v,0);n->has_top=1;}
+    else if(cieq(k,"right")){n->offset_right=parse_length(v,0);n->has_right=1;}
+    else if(cieq(k,"bottom")){n->offset_bottom=parse_length(v,0);n->has_bottom=1;}
+    else if(cieq(k,"left")){n->offset_left=parse_length(v,0);n->has_left=1;}
+    else if(cieq(k,"inset")){int a=0,b=0,c=0,d=0;char q[128];snprintf(q,sizeof(q),"%s",v);char *sv=NULL,*t[4]={0};int z=0;for(char*x=strtok_r(q," \t",&sv);x&&z<4;x=strtok_r(NULL," \t",&sv))t[z++]=x;if(z){a=parse_length(t[0],0);b=z>1?parse_length(t[1],a):a;c=z>2?parse_length(t[2],a):a;d=z>3?parse_length(t[3],b):b;n->offset_top=a;n->offset_right=b;n->offset_bottom=c;n->offset_left=d;n->has_top=n->has_right=n->has_bottom=n->has_left=1;}}
+    else if(cieq(k,"line-height")){double d=strtod(v,NULL);n->line_height=strchr(v,'p')?parse_length(v,0):(int)(d*n->font_size);}
+    else if(cieq(k,"letter-spacing"))n->letter_spacing=parse_length(v,0);
+    else if(cieq(k,"z-index"))n->z_index=atoi(v);
+    else if(cieq(k,"visibility"))n->visibility=cieq(v,"hidden")||cieq(v,"collapse")?0:1;
+    else if(cieq(k,"white-space"))n->white_space=cieq(v,"nowrap")||cieq(v,"pre")||cieq(v,"pre-wrap")?1:0;
+    else if(cieq(k,"text-transform"))n->text_transform=cieq(v,"uppercase")?1:cieq(v,"lowercase")?2:cieq(v,"capitalize")?3:0;
+    else if(cieq(k,"font-family")){free(n->font_family);n->font_family=strdup(v);}
+    else if(cieq(k,"font-style"))n->font_italic=cieq(v,"italic")||cieq(v,"oblique");
+    else if(cieq(k,"font-variation-settings")){free(n->font_variation);n->font_variation=strdup(v);}
 }
 static const char *custom_lookup(Node *n,const char *name) {
+    static char value[1024];
     for(Node *cur=n;cur;cur=cur->parent) {
-        const char *p=cur->custom_properties;
+        const char *p=cur->custom_properties;int found=0;
         while(p&&*p) {
             while(*p==';'||isspace((unsigned char)*p))p++;
             const char *colon=strchr(p,':');if(!colon)break;
             const char *end=strchr(colon+1,';');if(!end)end=p+strlen(p);
             size_t nl=(size_t)(colon-p);
             if(strlen(name)==nl&&!strncmp(p,name,nl)) {
-                static char value[512];size_t l=(size_t)(end-colon-1);if(l>=sizeof(value))l=sizeof(value)-1;
-                memcpy(value,colon+1,l);value[l]=0;return value;
+                size_t l=(size_t)(end-colon-1);if(l>=sizeof(value))l=sizeof(value)-1;
+                memcpy(value,colon+1,l);value[l]=0;found=1;
             }
             p=*end?end+1:end;
         }
+        if(found)return value;
     }
     return NULL;
 }
+
 static char *resolve_var_value(Node*n,const char*v) {
-    const char *start=strstr(v,"var(");if(!start)return strdup(v);
-    const char *close=strchr(start,')');if(!close)return strdup(v);
-    const char *arg=start+4;while(isspace((unsigned char)*arg))arg++;
-    const char *comma=memchr(arg,',',(size_t)(close-arg));
-    const char *name_end=comma?comma:close;
-    while(name_end>arg&&isspace((unsigned char)name_end[-1]))name_end--;
-    char name[128];size_t nl=(size_t)(name_end-arg);if(nl>=sizeof(name))nl=sizeof(name)-1;
-    memcpy(name,arg,nl);name[nl]=0;
-    const char *replacement=custom_lookup(n,name);
-    char fallback[256]={0};
-    if(!replacement&&comma){size_t fl=(size_t)(close-comma-1);if(fl>=sizeof(fallback))fl=sizeof(fallback)-1;memcpy(fallback,comma+1,fl);replacement=trim(fallback);}
-    if(!replacement)return strdup(v);
-    size_t prefix=(size_t)(start-v), suffix=strlen(close+1), rl=strlen(replacement);
-    char *out=(char*)calloc(prefix+rl+suffix+1,1);if(!out)return strdup(v);
-    memcpy(out,v,prefix);memcpy(out+prefix,replacement,rl);memcpy(out+prefix+rl,close+1,suffix);return out;
+    char *work=strdup(v?v:"");if(!work)return NULL;
+    for(int pass=0;pass<16;pass++) {
+        char *start=strstr(work,"var(");if(!start)break;
+        char *q=start+4;int depth=1;char *close=q;
+        while(*close&&depth){if(*close=='(')depth++;else if(*close==')')depth--;if(depth)close++;}
+        if(!*close)break;
+        char *comma=NULL;int nested=0;for(char *x=q;x<close;x++){if(*x=='(')nested++;else if(*x==')')nested--;else if(*x==','&&nested==0){comma=x;break;}}
+        char *name_end=comma?comma:close;while(name_end>q&&isspace((unsigned char)name_end[-1]))name_end--;
+        while(q<name_end&&isspace((unsigned char)*q))q++;
+        char name[128];size_t nl=(size_t)(name_end-q);if(nl>=sizeof(name))nl=sizeof(name)-1;memcpy(name,q,nl);name[nl]=0;
+        const char *replacement=custom_lookup(n,name);char *fallback=NULL;
+        if(!replacement&&comma){fallback=dup_trim(comma+1,(size_t)(close-comma-1));replacement=fallback;}
+        if(!replacement){free(fallback);break;}
+        size_t pre=(size_t)(start-work),suf=strlen(close+1),rl=strlen(replacement);
+        char *next=calloc(pre+rl+suf+1,1);if(!next){free(fallback);break;}
+        memcpy(next,work,pre);memcpy(next+pre,replacement,rl);memcpy(next+pre+rl,close+1,suf);
+        free(fallback);free(work);work=next;
+    }
+    return work;
 }
+
 static void apply_declarations(Node*n,const char*src) {
     char *buf=strdup(src?src:""); if(!buf)return;
-    /* CSS custom properties are collected first so declaration order is irrelevant. */
     char *passbuf=strdup(buf), *save=NULL;
     if(passbuf) {
         for(char *d=strtok_r(passbuf,";",&save);d;d=strtok_r(NULL,";",&save)) {
@@ -360,17 +471,39 @@ static void apply_pseudo_nodes(Node *n) {
     }
     for(Node*c=n->first;c;c=c->next)apply_pseudo_nodes(c);
 }
+static int media_group_matches(const char *group) {
+    int minw=-1,maxw=-1;char *copy=strdup(group?group:"");if(!copy)return 0;
+    char *q=strstr(copy,"min-width");if(q){q=strchr(q,':');if(q)minw=parse_length(q+1,-1);}
+    q=strstr(copy,"max-width");if(q){q=strchr(q,':');if(q)maxw=parse_length(q+1,-1);}
+    q=strstr(copy,"width<=");if(q)maxw=parse_length(q+7,maxw);
+    q=strstr(copy,"width >=");if(q)minw=parse_length(q+8,minw);
+    q=strstr(copy,"width>=");if(q)minw=parse_length(q+7,minw);
+    int ok=(minw<0||active_viewport_width>=minw)&&(maxw<0||active_viewport_width<=maxw);
+    q=strstr(copy,"prefers-color-scheme");if(q){q=strchr(q,':');if(q){q++;while(isspace((unsigned char)*q))q++;if(!strncmp(q,"dark",4)&&!system_dark_scheme)ok=0;if(!strncmp(q,"light",5)&&system_dark_scheme)ok=0;}}
+    q=strstr(copy,"prefers-reduced-motion");if(q){q=strchr(q,':');if(q){q++;while(isspace((unsigned char)*q))q++;if(!strncmp(q,"reduce",6))ok=0;}}
+    q=strstr(copy,"prefers-reduced-transparency");if(q){q=strchr(q,':');if(q){q++;while(isspace((unsigned char)*q))q++;if(!strncmp(q,"reduce",6))ok=0;}}
+    free(copy);return ok;
+}
+static int media_matches(const char *condition) {
+    char *copy=strdup(condition?condition:"");if(!copy)return 0;
+    int matched=0;char *save=NULL;
+    for(char *g=strtok_r(copy,",",&save);g;g=strtok_r(NULL,",",&save))if(media_group_matches(g)){matched=1;break;}
+    free(copy);return matched;
+}
+
 static void parse_stylesheet(const char*css) {
     if(!css)return;const char*p=css;
     while(*p){while(isspace((unsigned char)*p))p++;if(!*p)break;
         if(!strncmp(p,"/*",2)){const char*e=strstr(p+2,"*/");p=e?e+2:p+strlen(p);continue;}
+        if(!strncmp(p,"@font-face",10)||!strncmp(p,"@keyframes",10)||!strncmp(p,"@-webkit-keyframes",18)){
+            const char *o=strchr(p,'{');if(!o)break;int depth=1;const char *e=o+1;
+            while(*e&&depth){if(*e=='{')depth++;else if(*e=='}')depth--;e++;}p=e;continue;
+        }
         if(!strncmp(p,"@media",6)){
             const char *o=strchr(p,'{');if(!o)break;int depth=1;const char *e=o+1;
             while(*e&&depth){if(*e=='{')depth++;else if(*e=='}')depth--;e++;}
-            char *cond=dup_trim(p+6,(size_t)(o-(p+6)));int minw=-1,maxw=-1;
-            char *q=strstr(cond,"min-width");if(q){q=strchr(q,':');if(q)minw=parse_length(q+1,-1);}
-            q=strstr(cond,"max-width");if(q){q=strchr(q,':');if(q)maxw=parse_length(q+1,-1);}
-            if((minw<0||active_viewport_width>=minw)&&(maxw<0||active_viewport_width<=maxw)){
+            char *cond=dup_trim(p+6,(size_t)(o-(p+6)));
+            if(media_matches(cond)){
                 char *inner=dup_trim(o+1,(size_t)((e-1)-(o+1)));parse_stylesheet(inner);free(inner);
             }
             free(cond);p=e;continue;
@@ -401,6 +534,10 @@ static int matched_compare(const void *a,const void *b) {
 static void apply_rules(Node*n) {
     for(Node*c=n->first;c;c=c->next){
         c->color=n->color;c->font_size=n->font_size;c->font_weight=n->font_weight;
+        c->line_height=n->line_height;c->letter_spacing=n->letter_spacing;c->text_align=n->text_align;
+        c->text_transform=n->text_transform;c->font_italic=n->font_italic;c->white_space=n->white_space;
+        if(n->font_family){free(c->font_family);c->font_family=strdup(n->font_family);}
+        if(n->font_variation){free(c->font_variation);c->font_variation=strdup(n->font_variation);}
         size_t capacity=16,count=0;MatchedRule *matched=calloc(capacity,sizeof(*matched));
         for(Rule*r=rules;r;r=r->next){int spec=0;if(selector_match(c,r->selector,&spec)){
             if(count==capacity){capacity*=2;MatchedRule *next=realloc(matched,capacity*sizeof(*matched));if(!next)break;matched=next;}

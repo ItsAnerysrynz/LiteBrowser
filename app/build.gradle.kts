@@ -13,7 +13,7 @@ android {
         applicationId = "id.litebrowser"
         minSdk = 23
         targetSdk = 36
-        versionCode = 1010000
+        versionCode = 10000
         versionName = "0.1.0"
         externalNativeBuild { cmake { cppFlags += "-std=c11" } }
     }

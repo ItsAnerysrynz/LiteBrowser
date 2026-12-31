@@ -9,6 +9,11 @@ import android.net.Uri
 import android.os.Bundle
 import android.os.Environment
 import android.util.Xml
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.webkit.JavascriptInterface
+import android.view.ViewGroup
+import android.webkit.WebSettings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.Image
@@ -35,10 +40,16 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlin.coroutines.resume
+import java.util.concurrent.atomic.AtomicBoolean
 import org.xmlpull.v1.XmlPullParser
 import java.net.HttpURLConnection
 import java.net.URL
@@ -57,13 +68,168 @@ class MainActivity : ComponentActivity() {
     external fun nativeHasJavaScript(): Boolean
     external fun nativeEvaluateJavaScript(source: String): String
     external fun nativeEvaluateJavaScriptForHtml(html: String, source: String): String
+
+    private val pageRuntimeDelegate = lazy { PersistentPageRuntime(this) }
+    private val pageRuntime by pageRuntimeDelegate
+
+    suspend fun executePageJavaScript(
+        html: String,
+        baseUrl: String,
+        onDomChanged: (String) -> Unit,
+        onNavigate: (String) -> Unit
+    ): String = pageRuntime.load(html, baseUrl, onDomChanged, onNavigate)
+
+    fun dispatchPageTap(xCss: Float, yCss: Float) = pageRuntime.dispatchTap(xCss, yCss)
+
     external fun nativeCopyBitmapPixels(bitmap: Bitmap, output: IntArray): Int
     companion object { init { System.loadLibrary("liteengine") } }
+
+    override fun onDestroy() {
+        if (pageRuntimeDelegate.isInitialized()) pageRuntime.destroy()
+        super.onDestroy()
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         runCatching { android.net.http.HttpResponseCache.install(cacheDir.resolve("http-cache"), 20L * 1024L * 1024L) }
-        setContent { LiteTheme { BrowserScreen(::nativeExtractText, ::nativeRender, ::nativeMeasureHeight, ::nativeHasJavaScript) } }
+        setContent { LiteTheme { BrowserScreen(::nativeExtractText, ::nativeRender, ::nativeMeasureHeight, { true }, { html, url, changed, nav -> executePageJavaScript(html, url, changed, nav) }, ::dispatchPageTap) } }
+    }
+}
+
+private class PersistentPageRuntime(private val activity: MainActivity) {
+    private var webView: WebView? = null
+    private var loadCallback: ((String) -> Unit)? = null
+    private var navigationCallback: ((String) -> Unit)? = null
+    private var generation = 0
+
+    private fun ensureView(): WebView {
+        webView?.let { return it }
+        return WebView(activity).also { view ->
+            view.settings.javaScriptEnabled = true
+            view.settings.domStorageEnabled = true
+            view.settings.allowFileAccess = false
+            view.settings.allowContentAccess = false
+            view.settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+            view.settings.javaScriptCanOpenWindowsAutomatically = false
+            view.settings.setSupportMultipleWindows(false)
+            view.addJavascriptInterface(object {
+                @JavascriptInterface fun domChanged(markup: String) {
+                    activity.runOnUiThread { loadCallback?.invoke(markup) }
+                }
+                @JavascriptInterface fun navigate(url: String) {
+                    activity.runOnUiThread { navigationCallback?.invoke(url) }
+                }
+            }, "LiteHost")
+            view.webViewClient = object : WebViewClient() {
+                override fun shouldOverrideUrlLoading(view: WebView, request: android.webkit.WebResourceRequest): Boolean {
+                    val url = request.url.toString()
+                    if (request.isForMainFrame && (url.startsWith("http://") || url.startsWith("https://"))) {
+                        navigationCallback?.invoke(url)
+                        return true
+                    }
+                    return false
+                }
+            }
+            webView = view
+            val root = activity.window.decorView as? ViewGroup
+            if (root != null && view.parent == null) {
+                root.addView(view, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+                view.translationX = -10000f
+                view.alpha = 0f
+                view.isClickable = false
+                view.isFocusable = false
+            }
+        }
+    }
+
+    suspend fun load(html: String, baseUrl: String, changed: (String) -> Unit, navigate: (String) -> Unit): String =
+        withContext(Dispatchers.Main) {
+            withTimeoutOrNull(15000L) {
+                suspendCancellableCoroutine { continuation ->
+                    val view = ensureView()
+                    val token = ++generation
+                    loadCallback = changed
+                    navigationCallback = navigate
+                    var finished = false
+                    val finish: (String) -> Unit = { snapshot ->
+                        if (!finished && token == generation) {
+                            finished = true
+                            if (continuation.isActive) continuation.resume(snapshot)
+                        }
+                    }
+                    view.webViewClient = object : WebViewClient() {
+                        override fun onPageFinished(v: WebView, url: String) {
+                            v.evaluateJavascript(INSTALL_OBSERVER) {
+                                v.evaluateJavascript(SNAPSHOT) { encoded ->
+                                    val snapshot = decodeJsString(encoded) ?: html
+                                    finish(snapshot)
+                                }
+                            }
+                        }
+                        override fun shouldOverrideUrlLoading(v: WebView, request: android.webkit.WebResourceRequest): Boolean {
+                            val url = request.url.toString()
+                            if (request.isForMainFrame && (url.startsWith("http://") || url.startsWith("https://"))) {
+                                navigationCallback?.invoke(url); return true
+                            }
+                            return false
+                        }
+                    }
+                    continuation.invokeOnCancellation { if (token == generation) generation++ }
+                    view.loadDataWithBaseURL(baseUrl, html, "text/html", "UTF-8", null)
+                }
+            } ?: html
+        }
+
+    fun dispatchTap(xCss: Float, yCss: Float) {
+        val x = xCss.coerceAtLeast(0f).toString()
+        val y = yCss.coerceAtLeast(0f).toString()
+        webView?.evaluateJavascript("(function(){window.scrollTo(0,Math.max(0,$y-window.innerHeight/2));var e=document.elementFromPoint($x,$y-window.scrollY);if(!e)return;var ev=new MouseEvent('click',{bubbles:true,cancelable:true,view:window});var allowed=e.dispatchEvent(ev);if(allowed){var a=e.closest&&e.closest('a[href]');if(a)LiteHost.navigate(a.href);}if(e.focus)e.focus();})();", null)
+    }
+
+    fun destroy() {
+        generation++
+        webView?.apply { stopLoading(); removeJavascriptInterface("LiteHost"); destroy() }
+        webView = null; loadCallback = null; navigationCallback = null
+    }
+
+    private fun decodeJsString(value: String?): String? = runCatching {
+        value?.let { org.json.JSONTokener(it).nextValue() as? String }
+    }.getOrNull()
+
+    companion object {
+        private const val SNAPSHOT = "window.__liteSnapshot ? window.__liteSnapshot() : (document.documentElement ? document.documentElement.outerHTML : '')"
+        private const val INSTALL_OBSERVER = """(function(){
+            if(window.__liteObserver)return;
+            window.__liteObserver=true;
+            window.__liteSnapshot=function(){
+                if(!document.documentElement)return '';
+                var source=document.documentElement, clone=source.cloneNode(true);
+                var props=['display','position','top','right','bottom','left','inset','box-sizing','width','min-width','max-width','height','min-height','max-height','margin-top','margin-right','margin-bottom','margin-left','padding-top','padding-right','padding-bottom','padding-left','color','background','background-color','background-image','background-size','background-position','background-repeat','border-top-width','border-right-width','border-bottom-width','border-left-width','border-top-color','border-right-color','border-bottom-color','border-left-color','border-radius','border-width','border-color','box-shadow','opacity','overflow','overflow-x','overflow-y','font-family','font-size','font-weight','font-style','line-height','letter-spacing','text-align','text-transform','white-space','visibility','z-index','flex-direction','flex-wrap','flex-grow','flex-shrink','flex-basis','justify-content','align-items','align-self','gap','row-gap','column-gap','grid-template-columns','grid-template-rows','grid-column','grid-row','grid-column-start','grid-column-end','grid-row-start','grid-row-end','justify-items','align-content','place-items','font-variation-settings','grid-auto-flow','grid-auto-columns','grid-auto-rows','transform'];
+                function walk(a,b){
+                    var ac=Array.prototype.slice.call(a.childNodes),bc=Array.prototype.slice.call(b.childNodes);
+                    if(a.nodeType===1){
+                        var cs=getComputedStyle(a),pairs=[];
+                        for(var i=0;i<props.length;i++){var v=cs.getPropertyValue(props[i]);if(v&&v!=='initial'&&v!=='normal')pairs.push(props[i]+':'+v);}
+                        b.setAttribute('style',pairs.join(';'));
+                        ['::before','::after'].forEach(function(pseudo){
+                            var ps=getComputedStyle(a,pseudo),content=ps.content;
+                            if(content&&content!=='none'&&content!=='normal'){
+                                var value=content;if((value[0]==='\"'&&value[value.length-1]==='\"')||(value[0]==="'"&&value[value.length-1]==="'"))value=value.slice(1,-1);
+                                var el=document.createElement('span'),st=[];
+                                for(var j=0;j<props.length;j++){var pv=ps.getPropertyValue(props[j]);if(pv&&pv!=='initial'&&pv!=='normal')st.push(props[j]+':'+pv);}
+                                el.setAttribute('style',st.join(';'));el.setAttribute('data-lite-pseudo',pseudo);el.textContent=value;
+                                if(pseudo==='::before')b.insertBefore(el,b.firstChild);else b.appendChild(el);
+                            }
+                        });
+                    }
+                    var limit=Math.min(ac.length,bc.length);for(var k=0;k<limit;k++)walk(ac[k],bc[k]);
+                }
+                walk(source,clone);return clone.outerHTML;
+            };
+            var timer=0,send=function(){clearTimeout(timer);timer=setTimeout(function(){if(window.LiteHost&&document.documentElement)LiteHost.domChanged(window.__liteSnapshot());},80);};
+            var start=function(){if(!document.documentElement)return;new MutationObserver(send).observe(document.documentElement,{subtree:true,childList:true,attributes:true,characterData:true});document.addEventListener('input',send,true);document.addEventListener('change',send,true);document.addEventListener('click',function(){setTimeout(send,0);},true);};
+            if(document.documentElement)start();else document.addEventListener('DOMContentLoaded',start,{once:true});
+        })();"""
     }
 }
 
@@ -101,7 +267,7 @@ private fun LiteTheme(content: @Composable () -> Unit) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun BrowserScreen(extract: (String) -> String, render: (String, Int, Int) -> Bitmap, measureHeight: (String, Int) -> Int, hasJavaScript: () -> Boolean) {
+private fun BrowserScreen(extract: (String) -> String, render: (String, Int, Int) -> Bitmap, measureHeight: (String, Int) -> Int, hasJavaScript: () -> Boolean, executeJavaScript: suspend (String, String, (String) -> Unit, (String) -> Unit) -> String, dispatchTap: (Float, Float) -> Unit) {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("lite_browser", Context.MODE_PRIVATE) }
     val settings = remember { context.getSharedPreferences("lite_settings", Context.MODE_PRIVATE) }
@@ -143,8 +309,10 @@ private fun BrowserScreen(extract: (String) -> String, render: (String, Int, Int
         scope.launch {
             try {
                 val rawHtml = withContext(Dispatchers.IO) { fetchTextResource(target, 4 * 1024 * 1024) }
-                // Resolve ordinary external stylesheets before the native CSS parser runs.
-                val html = withContext(Dispatchers.IO) { inlineExternalStylesheets(rawHtml, target) }
+                val styledHtml = withContext(Dispatchers.IO) { inlineExternalStylesheets(rawHtml, target) }
+                val html = runCatching { executeJavaScript(styledHtml, target, { changed ->
+                    if (currentUrl == target) { pageHtml = changed; pageTitle = Regex("(?is)<title[^>]*>(.*?)</title>").find(changed)?.groupValues?.get(1)?.trim()?.take(180) ?: pageTitle }
+                }, { destination -> navigate(destination) }) }.getOrDefault(styledHtml)
                 val images = loadPageImages(html, target)
                 val text = withContext(Dispatchers.Default) { runCatching { extract(html) }.getOrNull().orEmpty().ifBlank { "No readable text found." } }
                 val title = Regex("(?is)<title[^>]*>(.*?)</title>").find(html)?.groupValues?.get(1)?.trim()?.take(180) ?: target
@@ -284,14 +452,16 @@ private fun BrowserScreen(extract: (String) -> String, render: (String, Int, Int
                         val imageHeight = with(density) {
                             (renderedPage!!.height.toFloat() / density.density).dp
                         }
-                        Column(Modifier.fillMaxSize().verticalScroll(scrollState)) {
+                        Column(Modifier.fillMaxSize().verticalScroll(scrollState).pointerInput(pageHtml, viewportWidth) { detectTapGestures { offset ->
+                            val cssScale = density.density.coerceAtLeast(1f)
+                            dispatchTap(offset.x / cssScale, (offset.y + scrollState.value) / cssScale)
+                        } }) {
                             Image(
                                 bitmap = renderedPage!!.asImageBitmap(),
                                 contentDescription = "Rendered webpage",
                                 contentScale = ContentScale.FillBounds,
                                 modifier = Modifier.fillMaxWidth().height(imageHeight)
                             )
-                            // Image decoding is now part of navigation; native DOM image positioning is a later engine milestone.
                             pageImages.forEachIndexed { index, bitmap ->
                                 Image(bitmap = bitmap.asImageBitmap(), contentDescription = "Page image ${index + 1}",
                                     contentScale = ContentScale.Fit, modifier = Modifier.fillMaxWidth().wrapContentHeight())

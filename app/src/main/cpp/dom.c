@@ -12,7 +12,7 @@ static int ci_eq(const char *a,const char *b) {
 }
 static Node *node_new(const char *tag) {
     Node *n=(Node*)calloc(1,sizeof(Node)); if(!n)return NULL;
-    n->tag=strdup(tag?tag:""); n->color=0xff202124; n->background=0x00000000; n->font_size=16; n->flex_basis=-1; n->flex_shrink=1; n->scale_x=100; n->scale_y=100; return n;
+    n->tag=strdup(tag?tag:""); n->color=0xff202124; n->background=0x00000000; n->font_size=16; n->opacity=100; n->shadow_color=0x66000000u; n->flex_basis=-1; n->flex_shrink=1; n->scale_x=100; n->scale_y=100; n->line_height=0; n->visibility=1; return n;
 }
 static void add_child(Node *p,Node *c){ c->parent=p; if(p->last)p->last->next=c; else p->first=c; p->last=c; }
 static char *attr_value(const char *s,const char *key) {
@@ -97,6 +97,10 @@ static char *decode_entities(const char *src,size_t len){
     }
     out[at]=0;return out;
 }
+static const char *find_rawtext_close(const char *p,const char *tag) {
+    size_t n=strlen(tag);for(const char *q=p;*q;q++){if(*q=='<'&&q[1]=='/'&&!strncasecmp(q+2,tag,n)&&
+        (isspace((unsigned char)q[2+n])||q[2+n]=='>'||q[2+n]=='/'))return q;}return NULL;
+}
 Node *dom_parse(const char *html) {
     Node *root=node_new("document"), *cur=root; const char *p=html;
     while(p&&*p){
@@ -122,6 +126,11 @@ Node *dom_parse(const char *html) {
             add_child(cur,n);
             const char *tail=e;while(tail>p&&isspace((unsigned char)tail[-1]))tail--;if(!is_void(n->tag)&&!(tail>p&&tail[-1]=='/'))cur=n;
             p=e+1;
+            if(ci_eq(n->tag,"style")||ci_eq(n->tag,"script")){
+                const char *close=find_rawtext_close(p,n->tag);const char *end=close?close:p+strlen(p);
+                if(end>p){Node *raw=node_new("#text");if(raw){raw->text=dup_range(p,(size_t)(end-p));add_child(n,raw);}}
+                p=end;
+            }
         } else {
             const char *e=strchr(p,'<'); if(!e)e=p+strlen(p);
             int nonspace=0; for(const char *t=p;t<e;t++)if(!isspace((unsigned char)*t)){nonspace=1;break;}
@@ -140,7 +149,7 @@ void dom_free(Node *n) {
     while (a) { LiteAttr *next = a->next; free(a->name); free(a->value); free(a); a = next; }
     dom_remove_all_event_listeners(n);
     free(n->tag); free(n->text); free(n->id); free(n->cls); free(n->style);
-    free(n->src); free(n->alt); free(n->custom_properties); free(n);
+    free(n->src); free(n->alt); free(n->custom_properties); free(n->font_family); free(n->font_variation); free(n);
 }
 
 Node *dom_create_element(const char *tag) { return node_new(tag ? tag : ""); }
