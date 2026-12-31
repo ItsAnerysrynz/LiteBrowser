@@ -6,8 +6,6 @@ add_library(liteengine SHARED lite_engine.c dom.c css.c layout.c renderer.c imag
 option(LITE_WITH_QUICKJS "Build vendored QuickJS" OFF)
 option(LITE_WITH_FREETYPE "Build vendored FreeType" OFF)
 
-# QuickJS upstream source is optional. Copy the official source files into
-# external/quickjs before enabling this option.
 if(LITE_WITH_QUICKJS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/external/quickjs/quickjs.c")
     set(QJS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/external/quickjs")
     add_library(litequickjs STATIC
@@ -20,7 +18,6 @@ if(LITE_WITH_QUICKJS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/external/quickjs/qu
     target_link_libraries(liteengine litequickjs m)
 endif()
 
-# FreeType is also optional and must be supplied in external/freetype.
 if(LITE_WITH_FREETYPE AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/external/freetype/CMakeLists.txt")
     set(FT_DISABLE_ZLIB ON CACHE BOOL "" FORCE)
     set(FT_DISABLE_BZIP2 ON CACHE BOOL "" FORCE)

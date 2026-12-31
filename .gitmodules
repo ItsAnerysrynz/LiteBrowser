@@ -1,0 +1,6 @@
+[submodule "app/src/main/cpp/external/freetype"]
+	path = app/src/main/cpp/external/freetype
+	url = https://github.com/freetype/freetype.git
+[submodule "app/src/main/cpp/external/quickjs"]
+	path = app/src/main/cpp/external/quickjs
+	url = https://github.com/quickjs-ng/quickjs.git

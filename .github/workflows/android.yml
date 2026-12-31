@@ -22,20 +22,38 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Set up JDK 21
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+
       - name: Install C compiler
         run: sudo apt-get update && sudo apt-get install -y gcc
 
       - name: Build native smoke test
         run: >-
+          QJS_DIR="app/src/main/cpp/external/quickjs" &&
+          if [ -f "$QJS_DIR/quickjs.c" ]; then
+            QJS_FLAGS="-DLITE_WITH_QUICKJS=1 -DCONFIG_VERSION=\"2025-09-13\" -I$QJS_DIR";
+            QJS_SRCS="$QJS_DIR/quickjs.c $QJS_DIR/libregexp.c $QJS_DIR/libunicode.c $QJS_DIR/cutils.c $QJS_DIR/libbf.c";
+          else
+            QJS_FLAGS="";
+            QJS_SRCS="";
+          fi &&
           gcc -std=gnu11 -Wall -Wextra
           -Iapp/src/main/cpp
+          -I"$JAVA_HOME/include"
+          -I"$JAVA_HOME/include/linux"
+          $QJS_FLAGS
           tests/engine_smoke.c
           app/src/main/cpp/dom.c
           app/src/main/cpp/css.c
           app/src/main/cpp/js_bridge.c
           app/src/main/cpp/layout.c
           app/src/main/cpp/renderer.c
-          -pthread -o engine-smoke
+          $QJS_SRCS
+          -pthread -lm -o engine-smoke
 
       - name: Run native smoke test
         run: ./engine-smoke
@@ -59,7 +77,7 @@ jobs:
           gradle-version: '8.11.1'
 
       - name: Build APK
-        run: gradle --no-daemon :app:assembleDebug
+        run: gradle --no-daemon :app:assembleDebug -DLITE_WITH_QUICKJS=ON
 
       - name: Upload debug APK
         uses: actions/upload-artifact@v4
