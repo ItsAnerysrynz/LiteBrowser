@@ -9,10 +9,10 @@ LITE Browser is an Android browser prototype built with Kotlin, Jetpack Compose,
 
 ## Build requirements
 
-- Android Studio / Android Gradle Plugin 8.7.3
+- Android Studio / Android Gradle Plugin 8.9.1
 - JDK 17 or newer
-- Gradle 8.9
-- Android SDK Platform 35+
+- Gradle 8.11.1
+- Android SDK Platform 36+
 - Android NDK 27.2.12479018
 - CMake 3.22.1
 
