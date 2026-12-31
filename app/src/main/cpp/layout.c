@@ -128,6 +128,8 @@ static int intrinsic_width(Node *n) {
 }
 static int layout_flex_line(Node *n, Node **items, int *bases, int count, int innerx, int cy,
                             int innerw) {
+    if (!n || !items || !bases || count <= 0)
+        return 0;
     int gap = n->column_gap, total = 0, sizes[512];
     for (int i = 0; i < count; i++) {
         sizes[i] = bases[i];
@@ -179,10 +181,10 @@ static int layout_flex_line(Node *n, Node **items, int *bases, int count, int in
     if (free < 0)
         free = 0;
     int offset = n->justify_content == 1   ? free / 2
-                 : n->justify_content == 2 ? free
-                 : n->justify_content == 5 ? free / (count + 1)
-                 : n->justify_content == 4 ? free / (count * 2)
-                                           : 0;
+             : n->justify_content == 2 ? free
+             : n->justify_content == 5 ? free / (count + 1)
+             : n->justify_content == 4 && count > 0 ? free / (count * 2)
+                                                    : 0;
     int between = gap;
     if (n->justify_content == 3 && count > 1)
         between += free / (count - 1);
@@ -254,6 +256,8 @@ static int layout_flex(Node *n, int innerx, int cy, int innerw) {
             used += next;
             end++;
         }
+        if (end <= start)
+            end = start + 1;
         int lineh = layout_flex_line(n, items + start, bases + start, end - start, innerx,
                                      cy + totalh, innerw);
         totalh += lineh;
