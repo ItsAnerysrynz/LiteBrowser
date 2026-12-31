@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <pthread.h>
 #include <math.h>
+#include <stdatomic.h>
 
 typedef struct Rule { char *selector, *declarations; int specificity, order; struct Rule *next; } Rule;
 typedef struct PseudoRule { char *selector, *declarations; int after; struct PseudoRule *next; } PseudoRule;
@@ -15,8 +16,8 @@ static int rule_order;
 static int active_viewport_width = 360;
 static pthread_mutex_t css_mutex = PTHREAD_MUTEX_INITIALIZER;
 static int important_pass = 0;
-static int system_dark_scheme = 0;
-void css_set_color_scheme(int dark){system_dark_scheme=dark!=0;}
+static atomic_int system_dark_scheme = 0;
+void css_set_color_scheme(int dark){atomic_store(&system_dark_scheme,dark!=0);}
 
 static char *trim(char *s) {
     while (isspace((unsigned char)*s)) s++;
@@ -338,6 +339,7 @@ static char *resolve_var_value(Node*n,const char*v) {
 
 static void apply_declarations(Node*n,const char*src) {
     char *buf=strdup(src?src:""); if(!buf)return;
+    /* CSS custom properties are collected first so declaration order is irrelevant. */
     char *passbuf=strdup(buf), *save=NULL;
     if(passbuf) {
         for(char *d=strtok_r(passbuf,";",&save);d;d=strtok_r(NULL,";",&save)) {
@@ -434,13 +436,13 @@ static int selector_match(Node*n,const char*selector,int *specificity) {
 }
 int css_matches_selector(Node *node,const char *selector) { int specificity=0;return selector_match(node,selector,&specificity); }
 static void add_rule(const char*sel,const char*decl) {
-    Rule*r=(Rule*)calloc(1,sizeof(Rule));if(!r)return;r->selector=strdup(sel);r->declarations=strdup(decl);r->order=rule_order++;
+    Rule*r=(Rule*)calloc(1,sizeof(Rule));if(!r)return;r->selector=strdup(sel);r->declarations=strdup(decl);if(!r->selector||!r->declarations){free(r->selector);free(r->declarations);free(r);return;}r->order=rule_order++;
     int spec=0; Node dummy={0}; dummy.tag="__specificity_probe__"; (void)selector_match(&dummy,sel,&spec); r->specificity=spec;
     if(!rules)rules=r;else{Rule*t=rules;while(t->next)t=t->next;t->next=r;}
 }
 static void add_pseudo_rule(const char *selector,const char *decl,int after) {
     PseudoRule *p=(PseudoRule*)calloc(1,sizeof(PseudoRule)); if(!p)return;
-    p->selector=strdup(selector);p->declarations=strdup(decl);p->after=after;
+    p->selector=strdup(selector);p->declarations=strdup(decl);if(!p->selector||!p->declarations){free(p->selector);free(p->declarations);free(p);return;}p->after=after;
     if(!pseudo_rules)pseudo_rules=p;else{PseudoRule*t=pseudo_rules;while(t->next)t=t->next;t->next=p;}
 }
 static void free_pseudo_rules(void) {
@@ -479,7 +481,7 @@ static int media_group_matches(const char *group) {
     q=strstr(copy,"width >=");if(q)minw=parse_length(q+8,minw);
     q=strstr(copy,"width>=");if(q)minw=parse_length(q+7,minw);
     int ok=(minw<0||active_viewport_width>=minw)&&(maxw<0||active_viewport_width<=maxw);
-    q=strstr(copy,"prefers-color-scheme");if(q){q=strchr(q,':');if(q){q++;while(isspace((unsigned char)*q))q++;if(!strncmp(q,"dark",4)&&!system_dark_scheme)ok=0;if(!strncmp(q,"light",5)&&system_dark_scheme)ok=0;}}
+    q=strstr(copy,"prefers-color-scheme");if(q){q=strchr(q,':');if(q){q++;while(isspace((unsigned char)*q))q++;if(!strncmp(q,"dark",4)&&!atomic_load(&system_dark_scheme))ok=0;if(!strncmp(q,"light",5)&&atomic_load(&system_dark_scheme))ok=0;}}
     q=strstr(copy,"prefers-reduced-motion");if(q){q=strchr(q,':');if(q){q++;while(isspace((unsigned char)*q))q++;if(!strncmp(q,"reduce",6))ok=0;}}
     q=strstr(copy,"prefers-reduced-transparency");if(q){q=strchr(q,':');if(q){q++;while(isspace((unsigned char)*q))q++;if(!strncmp(q,"reduce",6))ok=0;}}
     free(copy);return ok;
@@ -519,9 +521,10 @@ static void parse_stylesheet(const char*css) {
     }
 }
 static void collect_styles(Node*n) {
+    if(!n)return;
     for(Node*c=n->first;c;c=c->next){
         if(cieq(c->tag,"style")){size_t len=0;for(Node*t=c->first;t;t=t->next)if(t->text)len+=strlen(t->text);
-            char*b=(char*)calloc(len+1,1);size_t at=0;for(Node*t=c->first;t;t=t->next)if(t->text){size_t z=strlen(t->text);memcpy(b+at,t->text,z);at+=z;}parse_stylesheet(b);free(b);}
+            char*b=(char*)calloc(len+1,1);if(b){size_t at=0;for(Node*t=c->first;t;t=t->next)if(t->text){size_t z=strlen(t->text);memcpy(b+at,t->text,z);at+=z;}parse_stylesheet(b);free(b);}}
         collect_styles(c);
     }
 }
@@ -532,6 +535,7 @@ static int matched_compare(const void *a,const void *b) {
     return x->rule->order<y->rule->order?-1:x->rule->order>y->rule->order?1:0;
 }
 static void apply_rules(Node*n) {
+    if(!n)return;
     for(Node*c=n->first;c;c=c->next){
         c->color=n->color;c->font_size=n->font_size;c->font_weight=n->font_weight;
         c->line_height=n->line_height;c->letter_spacing=n->letter_spacing;c->text_align=n->text_align;
@@ -539,11 +543,11 @@ static void apply_rules(Node*n) {
         if(n->font_family){free(c->font_family);c->font_family=strdup(n->font_family);}
         if(n->font_variation){free(c->font_variation);c->font_variation=strdup(n->font_variation);}
         size_t capacity=16,count=0;MatchedRule *matched=calloc(capacity,sizeof(*matched));
-        for(Rule*r=rules;r;r=r->next){int spec=0;if(selector_match(c,r->selector,&spec)){
+        for(Rule*r=rules;matched&&r;r=r->next){int spec=0;if(selector_match(c,r->selector,&spec)){
             if(count==capacity){capacity*=2;MatchedRule *next=realloc(matched,capacity*sizeof(*matched));if(!next)break;matched=next;}
             matched[count++]=(MatchedRule){r,spec};
         }}
-        if(matched)qsort(matched,count,sizeof(*matched),matched_compare);
+        if(matched&&count>1)qsort(matched,count,sizeof(*matched),matched_compare);
         for(int important=0;important<=1;important++){
             important_pass=important;
             for(size_t i=0;i<count;i++)apply_declarations(c,matched[i].rule->declarations);
@@ -561,6 +565,7 @@ static void apply_rules(Node*n) {
     }
 }
 void css_apply(Node*root, int viewport_width) {
+    if(!root)return;
     pthread_mutex_lock(&css_mutex);
     while(rules){Rule*n=rules->next;free(rules->selector);free(rules->declarations);free(rules);rules=n;}
     rule_order=0;free_pseudo_rules();active_viewport_width=viewport_width>0?viewport_width:360;collect_styles(root);apply_rules(root);apply_pseudo_nodes(root);

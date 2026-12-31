@@ -14,7 +14,7 @@ static int utf8_width_cp(unsigned int cp,int fs){
     int base=fs*3/5;if(base<5)base=5;
     if(cp==' '||cp=='i'||cp=='l'||cp=='I'||cp=='!'||cp=='.'||cp==','||cp==':'||cp==';'||cp=='|'||cp=='\'' )return base/2>2?base/2:3;
     if(cp=='m'||cp=='w'||cp=='M'||cp=='W'||cp=='@'||cp=='%')return base+base/2;
-    if(cp>=0x2e80)return fs; 
+    if(cp>=0x2e80)return fs; /* CJK and full-width fallback */
     if(cp>=0x300&&cp<=0x36f)return 0;
     return base;
 }
@@ -121,7 +121,8 @@ static int layout(Node*n,int x,int y,int avail){
     if(n->max_height>0){int mh=n->box_sizing?n->max_height:n->max_height+pt+pb+2*b;if(css_h>mh)css_h=mh;}
     if(css_h< n->font_size+pt+pb+2*b)css_h=n->font_size+pt+pb+2*b;
     n->h=css_h+mt+mb;
-    
+    /* Absolutely/fixed positioned children are removed from normal flow and
+       laid out against the containing block after its content box is known. */
     for(Node *c=n->first;c;c=c->next)if(!c->display_none&&c->display!=LITE_DISPLAY_NONE&&
         (c->position==LITE_POSITION_ABSOLUTE||c->position==LITE_POSITION_FIXED)){
         layout(c,n->content_x,n->content_y,n->content_w);

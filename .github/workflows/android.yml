@@ -32,7 +32,9 @@ jobs:
           tests/engine_smoke.c
           app/src/main/cpp/dom.c
           app/src/main/cpp/css.c
+          app/src/main/cpp/js_bridge.c
           app/src/main/cpp/layout.c
+          app/src/main/cpp/renderer.c
           -pthread -o engine-smoke
 
       - name: Run native smoke test

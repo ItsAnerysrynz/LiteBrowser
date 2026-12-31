@@ -27,7 +27,7 @@ struct LiteEvent {
     int default_prevented;
     int propagation_stopped;
     int immediate_stopped;
-    int phase; 
+    int phase; /* 1=capture, 2=target, 3=bubble */
 };
 struct LiteEventListener {
     char *type;
@@ -49,15 +49,16 @@ struct Node {
     char *tag, *text, *id, *cls, *style, *src, *alt, *custom_properties;
     LiteAttr *attributes;
     LiteEventListener *listeners;
+    unsigned dispatch_depth;
     struct Node *parent, *first, *last, *next;
     int display_none, display, float_mode, position;
     int flex_direction, flex_wrap, justify_content, align_items, align_self, align_content;
-    int flex_grow, flex_shrink, flex_basis; 
+    int flex_grow, flex_shrink, flex_basis; /* flex-basis: -1 means auto */
     int gap, row_gap, column_gap, grid_cols, grid_rows, grid_tracks[12], grid_fr[12], grid_row_tracks[12], grid_row_fr[12];
     int grid_column_start, grid_column_span, grid_row_start, grid_row_span, justify_items;
     int grid_auto_flow, grid_auto_cols, grid_auto_rows;
     int width_percent, min_width_percent, max_width_percent, box_sizing;
-    int min_height, max_height, overflow; 
+    int min_height, max_height, overflow; /* 0 visible, 1 hidden, 2 scroll, 3 auto */
     uint32_t color, background, border_color;
     uint32_t gradient_start, gradient_end;
     int has_gradient, gradient_angle;
@@ -65,7 +66,7 @@ struct Node {
     int font_size, font_weight, text_align;
     int margin, margin_top, margin_right, margin_bottom, margin_left;
     int padding, padding_top, padding_right, padding_bottom, padding_left;
-    int border_width, border_radius, opacity; 
+    int border_width, border_radius, opacity; /* opacity: 0..100 */
     int shadow_x, shadow_y, shadow_blur; uint32_t shadow_color;
     int offset_top, offset_right, offset_bottom, offset_left;
     int has_top, has_right, has_bottom, has_left;
@@ -104,6 +105,7 @@ void css_set_color_scheme(int dark);
 int css_matches_selector(Node *node, const char *selector);
 void layout_tree(Node *root, int viewport_width);
 void render_bitmap(Node *root, uint32_t *pixels, int width, int height);
+void render_bitmap_stride(Node *root, uint32_t *pixels, int width, int height, int stride);
 void lite_set_native_text_overlay(int enabled);
 int lite_js_bind_dom(void *quickjs_context, Node *root);
 #endif

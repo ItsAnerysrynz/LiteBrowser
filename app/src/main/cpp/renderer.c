@@ -5,17 +5,18 @@
 #include <math.h>
 
 static _Thread_local int clip_x0, clip_y0, clip_x1, clip_y1;
-static int native_text_overlay=0;
+static _Thread_local int render_stride;
+static _Thread_local int native_text_overlay=0;
 void lite_set_native_text_overlay(int enabled){native_text_overlay=enabled;}
 static void rect(uint32_t*p,int W,int H,int x,int y,int w,int h,uint32_t c) {
     if(!(c>>24)||w<=0||h<=0)return;
     int x2=x+w,y2=y+h;if(x<clip_x0)x=clip_x0;if(y<clip_y0)y=clip_y0;if(x2>clip_x1)x2=clip_x1;if(y2>clip_y1)y2=clip_y1;if(x<0)x=0;if(y<0)y=0;if(x2>W)x2=W;if(y2>H)y2=H;
-    for(int j=y;j<y2;j++)for(int i=x;i<x2;i++)p[(size_t)j*W+i]=c;
+    for(int j=y;j<y2;j++)for(int i=x;i<x2;i++)p[(size_t)j*render_stride+i]=c;
 }
 static void blend_rect(uint32_t*p,int W,int H,int x,int y,int w,int h,uint32_t c) {
     unsigned a=c>>24;if(a==255){rect(p,W,H,x,y,w,h,c);return;}if(!a)return;
     int x2=x+w,y2=y+h;if(x<clip_x0)x=clip_x0;if(y<clip_y0)y=clip_y0;if(x2>clip_x1)x2=clip_x1;if(y2>clip_y1)y2=clip_y1;if(x<0)x=0;if(y<0)y=0;if(x2>W)x2=W;if(y2>H)y2=H;
-    for(int j=y;j<y2;j++)for(int i=x;i<x2;i++){uint32_t*d=&p[(size_t)j*W+i],old=*d;
+    for(int j=y;j<y2;j++)for(int i=x;i<x2;i++){uint32_t*d=&p[(size_t)j*render_stride+i],old=*d;
         unsigned ia=255-a;unsigned r=(((c>>16)&255)*a+((old>>16)&255)*ia)/255;
         unsigned g=(((c>>8)&255)*a+((old>>8)&255)*ia)/255;
         unsigned b=((c&255)*a+(old&255)*ia)/255;*d=0xff000000u|(r<<16)|(g<<8)|b;}
@@ -137,8 +138,14 @@ static void paint(Node*n,uint32_t*p,int W,int H,int inherited_opacity) {
     }
 }
 
-void render_bitmap(Node*root,uint32_t*pixels,int width,int height) {
-    for(size_t i=0;i<(size_t)width*height;i++)pixels[i]=0xffffffffu;
+void render_bitmap_stride(Node*root,uint32_t*pixels,int width,int height,int stride) {
+    if(!root||!pixels||width<=0||height<=0||stride<width)return;
+    render_stride=stride;
+    for(int y=0;y<height;y++)for(int x=0;x<width;x++)pixels[(size_t)y*stride+x]=0xffffffffu;
     clip_x0=0;clip_y0=0;clip_x1=width;clip_y1=height;
     paint(root,pixels,width,height,100);
+}
+
+void render_bitmap(Node*root,uint32_t*pixels,int width,int height) {
+    render_bitmap_stride(root,pixels,width,height,width);
 }

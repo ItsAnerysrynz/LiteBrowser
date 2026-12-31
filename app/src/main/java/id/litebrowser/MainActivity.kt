@@ -72,6 +72,9 @@ class MainActivity : ComponentActivity() {
     private val pageRuntimeDelegate = lazy { PersistentPageRuntime(this) }
     private val pageRuntime by pageRuntimeDelegate
 
+    /** A single WebView JS realm is retained for the active document. The visible page
+     * remains rendered by LITE's native C pipeline; WebView is an off-screen JS/DOM host.
+     */
     suspend fun executePageJavaScript(
         html: String,
         baseUrl: String,
@@ -131,6 +134,7 @@ private class PersistentPageRuntime(private val activity: MainActivity) {
                 }
             }
             webView = view
+            // Keep the JS host alive without using it as the visible renderer.
             val root = activity.window.decorView as? ViewGroup
             if (root != null && view.parent == null) {
                 root.addView(view, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
@@ -309,7 +313,10 @@ private fun BrowserScreen(extract: (String) -> String, render: (String, Int, Int
         scope.launch {
             try {
                 val rawHtml = withContext(Dispatchers.IO) { fetchTextResource(target, 4 * 1024 * 1024) }
+                // Resolve ordinary external stylesheets before the native CSS parser runs.
                 val styledHtml = withContext(Dispatchers.IO) { inlineExternalStylesheets(rawHtml, target) }
+                // JavaScript mutates a DOM in WebView's JS runtime; only the resulting HTML
+                // is handed to the independent native renderer.
                 val html = runCatching { executeJavaScript(styledHtml, target, { changed ->
                     if (currentUrl == target) { pageHtml = changed; pageTitle = Regex("(?is)<title[^>]*>(.*?)</title>").find(changed)?.groupValues?.get(1)?.trim()?.take(180) ?: pageTitle }
                 }, { destination -> navigate(destination) }) }.getOrDefault(styledHtml)
@@ -462,6 +469,7 @@ private fun BrowserScreen(extract: (String) -> String, render: (String, Int, Int
                                 contentScale = ContentScale.FillBounds,
                                 modifier = Modifier.fillMaxWidth().height(imageHeight)
                             )
+                            // Image decoding is now part of navigation; native DOM image positioning is a later engine milestone.
                             pageImages.forEachIndexed { index, bitmap ->
                                 Image(bitmap = bitmap.asImageBitmap(), contentDescription = "Page image ${index + 1}",
                                     contentScale = ContentScale.Fit, modifier = Modifier.fillMaxWidth().wrapContentHeight())
@@ -601,14 +609,33 @@ private suspend fun inlineExternalStylesheets(html: String, baseUrl: String): St
 
 private suspend fun loadPageImages(html: String, baseUrl: String): List<Bitmap> {
     val urls = Regex("(?is)<img\\b[^>]*?src\\s*=\\s*['\"]([^'\"]+)['\"]").findAll(html).map { it.groupValues[1] }.distinct().take(8).toList()
+    var decodedPixelBudget = 4_000_000L
     return urls.mapNotNull { raw -> runCatching {
+        if (decodedPixelBudget <= 0L) return@runCatching null
         val url = URL(URL(baseUrl), raw)
         withContext(Dispatchers.IO) {
             val connection = url.openConnection().apply { connectTimeout = 6000; readTimeout = 8000; setRequestProperty("User-Agent", "LITE-Browser/0.1.0") }
             connection.getInputStream().use { input ->
                 val out = java.io.ByteArrayOutputStream(); val buffer = ByteArray(8192); var total = 0
-                while (true) { val n = input.read(buffer); if (n <= 0) break; total += n; if (total > 5 * 1024 * 1024) break; out.write(buffer, 0, n) }
-                val bytes = out.toByteArray(); BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                while (true) {
+                    val n = input.read(buffer)
+                    if (n < 0) break
+                    if (n == 0) continue
+                    total += n
+                    if (total > 5 * 1024 * 1024) throw java.io.IOException("Image exceeds memory limit")
+                    out.write(buffer, 0, n)
+                }
+                val bytes = out.toByteArray()
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+                if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@use null
+                val budget = decodedPixelBudget.coerceAtMost(1_500_000L)
+                var sample = 1
+                while ((bounds.outWidth.toLong() / sample) * (bounds.outHeight.toLong() / sample) > budget) sample *= 2
+                val options = BitmapFactory.Options().apply { inSampleSize = sample }
+                val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
+                if (bitmap != null) decodedPixelBudget -= bitmap.width.toLong() * bitmap.height.toLong()
+                bitmap
             }
         }
     }.getOrNull() }

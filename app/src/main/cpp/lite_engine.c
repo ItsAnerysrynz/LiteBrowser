@@ -16,6 +16,7 @@ static void sync_color_scheme(JNIEnv *env,jobject activity) {
 }
 
 static void draw_native_text(JNIEnv *env,jobject canvas,jobject paint,Node *node,int inherited_alpha) {
+    if(!node||(*env)->PushLocalFrame(env,48)<0)return;
     jclass paint_cls=(*env)->GetObjectClass(env,paint);
     jmethodID set_color=(*env)->GetMethodID(env,paint_cls,"setColor","(I)V");
     jmethodID set_size=(*env)->GetMethodID(env,paint_cls,"setTextSize","(F)V");
@@ -30,7 +31,8 @@ static void draw_native_text(JNIEnv *env,jobject canvas,jobject paint,Node *node
     if(sdk>=26)set_variation=(*env)->GetMethodID(env,paint_cls,"setFontVariationSettings","(Ljava/lang/String;)Z");
     (*env)->DeleteLocalRef(env,version_cls);
     jmethodID break_text=(*env)->GetMethodID(env,paint_cls,"breakText","(Ljava/lang/String;ZF[F)I");
-    jmethodID draw_text=(*env)->GetMethodID(env,(*env)->GetObjectClass(env,canvas),"drawText","(Ljava/lang/String;IIFFLandroid/graphics/Paint;)V");
+    jclass canvas_cls=(*env)->GetObjectClass(env,canvas);
+    jmethodID draw_text=(*env)->GetMethodID(env,canvas_cls,"drawText","(Ljava/lang/String;IIFFLandroid/graphics/Paint;)V");
     jclass typeface_cls=(*env)->FindClass(env,"android/graphics/Typeface");
     jmethodID create_typeface=(*env)->GetStaticMethodID(env,typeface_cls,"create","(Ljava/lang/String;I)Landroid/graphics/Typeface;");
     jmethodID create_weighted_typeface=NULL;
@@ -73,9 +75,11 @@ static void draw_native_text(JNIEnv *env,jobject canvas,jobject paint,Node *node
         }
         draw_native_text(env,canvas,paint,c,alpha);
     }
-    (*env)->DeleteLocalRef(env,typeface_cls);(*env)->DeleteLocalRef(env,paint_cls);
+    (*env)->DeleteLocalRef(env,typeface_cls);(*env)->DeleteLocalRef(env,paint_cls);(*env)->DeleteLocalRef(env,canvas_cls);
+    (*env)->PopLocalFrame(env,NULL);
 }
 static void overlay_android_text(JNIEnv *env,jobject bitmap,Node *root) {
+    if(!root||(*env)->PushLocalFrame(env,16)<0)return;
     jclass canvas_cls=(*env)->FindClass(env,"android/graphics/Canvas");
     jmethodID canvas_ctor=(*env)->GetMethodID(env,canvas_cls,"<init>","(Landroid/graphics/Bitmap;)V");
     jobject canvas=(*env)->NewObject(env,canvas_cls,canvas_ctor,bitmap);
@@ -84,6 +88,7 @@ static void overlay_android_text(JNIEnv *env,jobject bitmap,Node *root) {
     jobject paint=(*env)->NewObject(env,paint_cls,paint_ctor,3);
     draw_native_text(env,canvas,paint,root,100);
     (*env)->DeleteLocalRef(env,paint);(*env)->DeleteLocalRef(env,canvas);(*env)->DeleteLocalRef(env,paint_cls);(*env)->DeleteLocalRef(env,canvas_cls);
+    (*env)->PopLocalFrame(env,NULL);
 }
 
 static void collect_text(Node *x, char *out, size_t *n, size_t cap) {
@@ -97,36 +102,48 @@ static void collect_text(Node *x, char *out, size_t *n, size_t cap) {
 }
 JNIEXPORT jstring JNICALL
 Java_id_litebrowser_MainActivity_nativeExtractText(JNIEnv *env,jobject thiz,jstring input){
- (void)thiz;sync_color_scheme(env,thiz);const char*s=(*env)->GetStringUTFChars(env,input,0);Node*r=dom_parse(s?s:"");css_apply(r,360); 
+ (void)thiz;if(!input||(*env)->GetStringUTFLength(env,input)>8*1024*1024)return (*env)->NewStringUTF(env,"");sync_color_scheme(env,thiz);const char*s=(*env)->GetStringUTFChars(env,input,0);if(!s)return (*env)->NewStringUTF(env,"");Node*r=dom_parse(s);css_apply(r,360); 
  char *out=(char*)calloc(1,65536);size_t n=0;
- collect_text(r,out,&n,65536);jstring result=(*env)->NewStringUTF(env,out);free(out);dom_free(r);if(s)(*env)->ReleaseStringUTFChars(env,input,s);return result;
+ if(out&&r)collect_text(r,out,&n,65536);jstring result=(*env)->NewStringUTF(env,out?out:"");free(out);dom_free(r);(*env)->ReleaseStringUTFChars(env,input,s);return result;
 }
 JNIEXPORT jobject JNICALL
 Java_id_litebrowser_MainActivity_nativeRender(JNIEnv *env,jobject thiz,jstring input,jint width,jint height){
- (void)thiz;if(width<1||height<1||width>4096||height>8192)return NULL;sync_color_scheme(env,thiz);
+ (void)thiz;
+ if(!input||(*env)->GetStringUTFLength(env,input)>8*1024*1024||width<1||height<1||width>4096||height>8192||(uint64_t)width*(uint64_t)height>16777216ULL)return NULL;
+ sync_color_scheme(env,thiz);
+ const char*s=(*env)->GetStringUTFChars(env,input,0);
+ if(!s)return NULL;
+ Node*root=dom_parse(s);
+ if(!root){(*env)->ReleaseStringUTFChars(env,input,s);return NULL;}
+ css_apply(root,width);layout_tree(root,width);
  jclass bmpCls=(*env)->FindClass(env,"android/graphics/Bitmap");
  jclass cfgCls=(*env)->FindClass(env,"android/graphics/Bitmap$Config");
+ if(!bmpCls||!cfgCls){dom_free(root);(*env)->ReleaseStringUTFChars(env,input,s);return NULL;}
  jfieldID argb=(*env)->GetStaticFieldID(env,cfgCls,"ARGB_8888","Landroid/graphics/Bitmap$Config;");
- jobject config=(*env)->GetStaticObjectField(env,cfgCls,argb);
+ jobject config=argb?(*env)->GetStaticObjectField(env,cfgCls,argb):NULL;
  jmethodID create=(*env)->GetStaticMethodID(env,bmpCls,"createBitmap","(IILandroid/graphics/Bitmap$Config;)Landroid/graphics/Bitmap;");
- jobject bitmap=(*env)->CallStaticObjectMethod(env,bmpCls,create,width,height,config);
- AndroidBitmapInfo info;void *pixels=NULL;
- if(AndroidBitmap_getInfo(env,bitmap,&info)!=ANDROID_BITMAP_RESULT_SUCCESS||AndroidBitmap_lockPixels(env,bitmap,&pixels)!=ANDROID_BITMAP_RESULT_SUCCESS)return bitmap;
- const char*s=(*env)->GetStringUTFChars(env,input,0);Node*root=dom_parse(s?s:"");css_apply(root,width);layout_tree(root,width);lite_set_native_text_overlay(1);uint32_t *packed=(uint32_t*)calloc((size_t)width*height,sizeof(uint32_t));
- if(packed){render_bitmap(root,packed,width,height);
-   for(int y=0;y<height;y++)memcpy((uint8_t*)pixels+(size_t)y*info.stride,
-        packed+(size_t)y*width,(size_t)width*sizeof(uint32_t));
-   free(packed);
+ jobject bitmap=(config&&create)?(*env)->CallStaticObjectMethod(env,bmpCls,create,width,height,config):NULL;
+ if((*env)->ExceptionCheck(env)){(*env)->ExceptionClear(env);bitmap=NULL;}
+ if(bitmap){AndroidBitmapInfo info;void *pixels=NULL;
+   if(AndroidBitmap_getInfo(env,bitmap,&info)==ANDROID_BITMAP_RESULT_SUCCESS&&AndroidBitmap_lockPixels(env,bitmap,&pixels)==ANDROID_BITMAP_RESULT_SUCCESS){
+     lite_set_native_text_overlay(1);
+     render_bitmap_stride(root,(uint32_t*)pixels,width,height,(int)(info.stride/sizeof(uint32_t)));
+     AndroidBitmap_unlockPixels(env,bitmap);
+     overlay_android_text(env,bitmap,root);
+     lite_set_native_text_overlay(0);
+   }else bitmap=NULL;
  }
- AndroidBitmap_unlockPixels(env,bitmap);overlay_android_text(env,bitmap,root);lite_set_native_text_overlay(0);
- dom_free(root);if(s)(*env)->ReleaseStringUTFChars(env,input,s);return bitmap;
+ if(config)(*env)->DeleteLocalRef(env,config);
+ if(cfgCls)(*env)->DeleteLocalRef(env,cfgCls);
+ if(bmpCls)(*env)->DeleteLocalRef(env,bmpCls);
+ dom_free(root);(*env)->ReleaseStringUTFChars(env,input,s);return bitmap;
 }
 
 JNIEXPORT jint JNICALL
 Java_id_litebrowser_MainActivity_nativeMeasureHeight(JNIEnv *env,jobject thiz,jstring input,jint width){
- (void)thiz;if(width<1||width>4096)return 1;sync_color_scheme(env,thiz);
- const char*s=(*env)->GetStringUTFChars(env,input,0);
- Node*root=dom_parse(s?s:"");css_apply(root,width);layout_tree(root,width);
+ (void)thiz;if(!input||(*env)->GetStringUTFLength(env,input)>8*1024*1024||width<1||width>4096)return 1;sync_color_scheme(env,thiz);
+ const char*s=(*env)->GetStringUTFChars(env,input,0);if(!s)return 1;
+ Node*root=dom_parse(s);css_apply(root,width);layout_tree(root,width);
  int height=root?root->h:1;
  if(root){for(Node*c=root->first;c;c=c->next){int bottom=c->y+c->h;if(bottom>height)height=bottom;}}
  if(height<1)height=1;if(height>8192)height=8192;
