@@ -220,9 +220,80 @@ JNIEXPORT jstring JNICALL Java_id_litebrowser_MainActivity_nativeExtractText(JNI
     (*env)->ReleaseStringUTFChars(env, input, s);
     return result;
 }
+
+static void prepare_image_nodes(JNIEnv *env, Node *node, jobjectArray images, jsize *index) {
+    if (!node) return;
+    if (node->tag && strcmp(node->tag, "img") == 0 && *index < (*env)->GetArrayLength(env, images)) {
+        jobject bitmap = (*env)->GetObjectArrayElement(env, images, *index);
+        (*index)++;
+        if (bitmap) {
+            jclass cls = (*env)->GetObjectClass(env, bitmap);
+            jmethodID get_width = (*env)->GetMethodID(env, cls, "getWidth", "()I");
+            jmethodID get_height = (*env)->GetMethodID(env, cls, "getHeight", "()I");
+            if (get_width && get_height) {
+                node->intrinsic_width = (*env)->CallIntMethod(env, bitmap, get_width);
+                node->intrinsic_height = (*env)->CallIntMethod(env, bitmap, get_height);
+            }
+            (*env)->DeleteLocalRef(env, cls);
+            (*env)->DeleteLocalRef(env, bitmap);
+        }
+    }
+    for (Node *child = node->first; child; child = child->next)
+        prepare_image_nodes(env, child, images, index);
+}
+
+static void draw_image_nodes(JNIEnv *env, jobject canvas, jobject paint, jmethodID draw_bitmap,
+                             jclass rect_class, jmethodID rect_ctor, Node *node,
+                             jobjectArray images, jsize *index) {
+    if (!node) return;
+    if (node->tag && strcmp(node->tag, "img") == 0) {
+        jsize count = (*env)->GetArrayLength(env, images);
+        if (*index < count) {
+            jobject bitmap = (*env)->GetObjectArrayElement(env, images, (*index)++);
+            if (bitmap && node->w > 0 && node->h > 0) {
+                jobject dst = (*env)->NewObject(env, rect_class, rect_ctor,
+                    (jint)node->content_x, (jint)node->content_y,
+                    (jint)(node->content_x + node->content_w),
+                    (jint)(node->content_y + node->content_h));
+                if (dst) {
+                    (*env)->CallVoidMethod(env, canvas, draw_bitmap, bitmap, NULL, dst, paint);
+                    (*env)->DeleteLocalRef(env, dst);
+                }
+            }
+            if (bitmap) (*env)->DeleteLocalRef(env, bitmap);
+        }
+    }
+    for (Node *child = node->first; child; child = child->next)
+        draw_image_nodes(env, canvas, paint, draw_bitmap, rect_class, rect_ctor,
+                         child, images, index);
+}
+
+static void overlay_images(JNIEnv *env, jobject target, Node *root, jobjectArray images) {
+    if (!images || !root || (*env)->GetArrayLength(env, images) == 0) return;
+    jclass canvas_cls = (*env)->FindClass(env, "android/graphics/Canvas");
+    jmethodID canvas_ctor = (*env)->GetMethodID(env, canvas_cls, "<init>", "(Landroid/graphics/Bitmap;)V");
+    jobject canvas = (*env)->NewObject(env, canvas_cls, canvas_ctor, target);
+    jclass paint_cls = (*env)->FindClass(env, "android/graphics/Paint");
+    jmethodID paint_ctor = (*env)->GetMethodID(env, paint_cls, "<init>", "(I)V");
+    jobject paint = (*env)->NewObject(env, paint_cls, paint_ctor, 3);
+    jclass rect_cls = (*env)->FindClass(env, "android/graphics/Rect");
+    jmethodID rect_ctor = (*env)->GetMethodID(env, rect_cls, "<init>", "(IIII)V");
+    jmethodID draw_bitmap = (*env)->GetMethodID(env, canvas_cls, "drawBitmap",
+        "(Landroid/graphics/Bitmap;Landroid/graphics/Rect;Landroid/graphics/Rect;Landroid/graphics/Paint;)V");
+    if (canvas && paint && rect_cls && rect_ctor && draw_bitmap) {
+        jsize index = 0;
+        draw_image_nodes(env, canvas, paint, draw_bitmap, rect_cls, rect_ctor, root, images, &index);
+    }
+    if (paint) (*env)->DeleteLocalRef(env, paint);
+    if (rect_cls) (*env)->DeleteLocalRef(env, rect_cls);
+    if (paint_cls) (*env)->DeleteLocalRef(env, paint_cls);
+    if (canvas) (*env)->DeleteLocalRef(env, canvas);
+    if (canvas_cls) (*env)->DeleteLocalRef(env, canvas_cls);
+}
+
 JNIEXPORT jobject JNICALL Java_id_litebrowser_MainActivity_nativeRender(JNIEnv *env, jobject thiz,
                                                                         jstring input, jint width,
-                                                                        jint height) {
+                                                                        jint height, jobjectArray images) {
     (void)thiz;
     if (!input || (*env)->GetStringUTFLength(env, input) > 8 * 1024 * 1024 || width < 1 ||
         height < 1 || width > 4096 || height > 8192 ||
@@ -238,6 +309,9 @@ JNIEXPORT jobject JNICALL Java_id_litebrowser_MainActivity_nativeRender(JNIEnv *
         return NULL;
     }
     css_apply(root, width);
+    jsize image_index = 0;
+    if (images) prepare_image_nodes(env, root, images, &image_index);
+    (void)image_index;
     layout_tree(root, width);
     jclass bmpCls = (*env)->FindClass(env, "android/graphics/Bitmap");
     jclass cfgCls = (*env)->FindClass(env, "android/graphics/Bitmap$Config");
@@ -268,6 +342,7 @@ JNIEXPORT jobject JNICALL Java_id_litebrowser_MainActivity_nativeRender(JNIEnv *
             render_bitmap_stride(root, (uint32_t *)pixels, width, height,
                                  (int)(info.stride / sizeof(uint32_t)));
             AndroidBitmap_unlockPixels(env, bitmap);
+            overlay_images(env, bitmap, root, images);
             overlay_android_text(env, bitmap, root);
             lite_set_native_text_overlay(0);
         } else

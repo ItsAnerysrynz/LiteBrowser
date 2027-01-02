@@ -105,3 +105,9 @@ git submodule update --init --recursive
 
 The Android build intentionally fails with a clear CMake error when QuickJS is missing instead of silently producing an APK that reports JavaScript as unavailable.
 
+
+## CSS layout engine: Flexbox and Grid
+
+The native layout engine includes incremental Flexbox and CSS Grid support. Recent additions include stable `order` sorting for flex items, `flex-flow`, cross-axis alignment for column flex containers, explicit grid row/column placement, row and column spans, explicit row sizing, automatic row sizing, and `repeat()` / `minmax()` / `fr` track parsing for common grid templates. `repeat(auto-fit|auto-fill, minmax(...))` uses the minimum track size to calculate responsive equal-width columns.
+
+This remains a lightweight browser layout implementation, not a complete CSS Formatting Context. Complex intrinsic sizing, full min/max-content algorithms, subgrid, named grid lines/areas, dense auto-placement, baseline alignment, writing modes, percentage block-axis sizing, and full Flexbox multi-line `align-content` behavior are not yet implemented.

@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -44,6 +45,7 @@ import kotlinx.coroutines.withContext
 import org.xmlpull.v1.XmlPullParser
 import java.net.HttpURLConnection
 import java.net.URL
+import kotlin.math.roundToInt
 
 private data class TabState(
     val id: Int,
@@ -71,7 +73,7 @@ private data class DownloadEntry(
 
 class MainActivity : ComponentActivity() {
     external fun nativeExtractText(html: String): String
-    external fun nativeRender(html: String, width: Int, height: Int): Bitmap
+    external fun nativeRender(html: String, width: Int, height: Int, images: Array<Bitmap?>): Bitmap
     external fun nativeMeasureHeight(html: String, width: Int): Int
     external fun nativeHasJavaScript(): Boolean
     external fun nativeFindLinkAt(html: String, width: Int, x: Float, y: Float): String
@@ -133,8 +135,8 @@ class MainActivity : ComponentActivity() {
             LiteTheme(darkMode = darkMode, accent = accent) {
                 BrowserScreen(
                     extract = { html -> if (nativeLoadError == null) nativeExtractText(html) else "" },
-                    render = { html, width, height ->
-                        if (nativeLoadError == null) nativeRender(html, width, height)
+                    render = { html, width, height, images ->
+                        if (nativeLoadError == null) nativeRender(html, width, height, images)
                         else throw IllegalStateException(nativeLoadError)
                     },
                     measureHeight = { html, width ->
@@ -205,7 +207,7 @@ private fun LiteTheme(darkMode: Boolean, accent: Long, content: @Composable () -
 @Composable
 private fun BrowserScreen(
     extract: (String) -> String,
-    render: (String, Int, Int) -> Bitmap,
+    render: (String, Int, Int, Array<Bitmap?>) -> Bitmap,
     measureHeight: (String, Int) -> Int,
     hasJavaScript: () -> Boolean,
     nativeEngineError: String?,
@@ -229,7 +231,7 @@ private fun BrowserScreen(
     var pageTitle by remember { mutableStateOf(home.title) }
     var pageText by remember { mutableStateOf(home.subtitle) }
     var pageHtml by remember { mutableStateOf("") }
-    var pageImages by remember { mutableStateOf<List<Bitmap>>(emptyList()) }
+    var pageImages by remember { mutableStateOf<List<Bitmap?>>(emptyList()) }
     var loading by remember { mutableStateOf(false) }
     var currentUrl by remember { mutableStateOf("") }
     var navToken by remember { mutableIntStateOf(0) }
@@ -245,6 +247,7 @@ private fun BrowserScreen(
     }
     var downloadEntries by remember { mutableStateOf(emptyList<DownloadEntry>()) }
     var incognito by remember { mutableStateOf(false) }
+    var desktopMode by remember { mutableStateOf(prefs.getBoolean("desktop_mode", false)) }
     var dialog by remember { mutableStateOf("") }
     val jsAvailable = remember { runCatching { hasJavaScript() }.getOrDefault(false) }
 
@@ -459,45 +462,21 @@ private fun BrowserScreen(
                 },
                 actions = {
                     if (!addressExpanded) {
+                        IconButton(onClick = {
+                            desktopMode = !desktopMode
+                            prefs.edit().putBoolean("desktop_mode", desktopMode).apply()
+                        }) {
+                            Icon(
+                                if (desktopMode) Icons.Default.PhoneAndroid else Icons.Default.DesktopWindows,
+                                if (desktopMode) "Switch to mobile mode" else "Switch to desktop mode"
+                            )
+                        }
                         IconButton(onClick = { dialog = "tabs" }) { Icon(Icons.Default.Tab, "Tabs") }
                         IconButton(onClick = { dialog = "settings" }) { Icon(Icons.Default.MoreVert, "More") }
                     }
                 }
             )
         },
-        bottomBar = {
-            BottomAppBar(containerColor = MaterialTheme.colorScheme.surface, tonalElevation = 1.dp) {
-                IconButton(
-                    onClick = { if (currentUrl.isNotBlank()) navigate(currentUrl, false) },
-                    modifier = Modifier.weight(1f)
-                ) { Icon(Icons.Default.Refresh, "Reload") }
-                IconButton(
-                    onClick = { if (currentUrl.isNotBlank()) saveBookmarks((bookmarks + currentUrl).distinct()) },
-                    modifier = Modifier.weight(1f)
-                ) { Icon(Icons.Default.BookmarkAdd, "Save bookmark") }
-                IconButton(
-                    onClick = { dialog = "history" },
-                    modifier = Modifier.weight(1f)
-                ) { Icon(Icons.Default.History, "History") }
-                IconButton(
-                    onClick = {
-                        refreshDownloads()
-                        dialog = "downloads"
-                    },
-                    modifier = Modifier.weight(1f)
-                ) { Icon(Icons.Default.Download, "Downloads") }
-                IconButton(
-                    onClick = { incognito = !incognito },
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Icon(
-                        if (incognito) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                        "Private browsing",
-                        tint = if (incognito) MaterialTheme.colorScheme.primary else LocalContentColor.current
-                    )
-                }
-            }
-        }
     ) { padding ->
         Column(
             Modifier
@@ -516,36 +495,78 @@ private fun BrowserScreen(
 
             if (currentUrl.isBlank()) {
                 Column(
-                    Modifier
-                        .fillMaxSize()
-                        .padding(top = 20.dp)
-                        .background(Color(home.background.toInt()))
-                        .padding(20.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
+                    Modifier.fillMaxSize()
+                        .background(MaterialTheme.colorScheme.background)
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 22.dp, vertical = 28.dp),
+                    horizontalAlignment = Alignment.Start
                 ) {
-                    Text(
-                        home.title,
-                        style = MaterialTheme.typography.headlineMedium,
-                        color = Color(accent.toInt()),
-                        fontWeight = FontWeight.Bold
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    Text(home.subtitle, color = Color(accent.toInt()))
-                    Spacer(Modifier.height(24.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilledTonalButton(onClick = { dialog = "bookmarks" }) {
-                            Icon(Icons.Default.Bookmarks, null)
-                            Spacer(Modifier.width(4.dp))
-                            Text("Bookmarks")
-                        }
-                        FilledTonalButton(onClick = { dialog = "history" }) {
-                            Icon(Icons.Default.History, null)
-                            Spacer(Modifier.width(4.dp))
-                            Text("History")
+                    Surface(shape = RoundedCornerShape(28.dp), color = MaterialTheme.colorScheme.surface,
+                        tonalElevation = 2.dp, modifier = Modifier.fillMaxWidth()) {
+                        Column(Modifier.padding(24.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Surface(shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.primaryContainer,
+                                    modifier = Modifier.size(48.dp)) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(Icons.Default.Public, null, tint = MaterialTheme.colorScheme.onPrimaryContainer)
+                                    }
+                                }
+                                Spacer(Modifier.width(12.dp))
+                                Column {
+                                    Text(home.title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                                    Text("Fast, simple, native browsing", style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
+                            Spacer(Modifier.height(24.dp))
+                            Text("What would you like to explore?", style = MaterialTheme.typography.headlineSmall,
+                                fontWeight = FontWeight.SemiBold)
+                            Spacer(Modifier.height(8.dp))
+                            Text(home.subtitle, style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Spacer(Modifier.height(22.dp))
+                            OutlinedButton(onClick = { addressExpanded = true }, modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(14.dp)) {
+                                Icon(Icons.Default.Search, null)
+                                Spacer(Modifier.width(8.dp))
+                                Text("Search or enter a website")
+                            }
                         }
                     }
+                    Spacer(Modifier.height(18.dp))
+                    Text("Your library", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                     Spacer(Modifier.height(10.dp))
-                    Text("Homepage is configured in res/xml/homepage.xml", style = MaterialTheme.typography.labelSmall)
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                        ElevatedCard(onClick = { dialog = "bookmarks" }, modifier = Modifier.weight(1f)) {
+                            Column(Modifier.padding(16.dp)) {
+                                Icon(Icons.Default.Bookmarks, null, tint = MaterialTheme.colorScheme.primary)
+                                Spacer(Modifier.height(10.dp))
+                                Text("Bookmarks", fontWeight = FontWeight.SemiBold)
+                                Text("${bookmarks.size} saved", style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                        ElevatedCard(onClick = { dialog = "history" }, modifier = Modifier.weight(1f)) {
+                            Column(Modifier.padding(16.dp)) {
+                                Icon(Icons.Default.History, null, tint = MaterialTheme.colorScheme.primary)
+                                Spacer(Modifier.height(10.dp))
+                                Text("History", fontWeight = FontWeight.SemiBold)
+                                Text("${history.size} visited", style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                        AssistChip(onClick = { incognito = !incognito },
+                            label = { Text(if (incognito) "Private browsing on" else "Private browsing") },
+                            leadingIcon = { Icon(Icons.Default.Visibility, null) })
+                        AssistChip(onClick = {
+                            desktopMode = !desktopMode
+                            prefs.edit().putBoolean("desktop_mode", desktopMode).apply()
+                        }, label = { Text(if (desktopMode) "Desktop mode" else "Mobile mode") },
+                            leadingIcon = { Icon(if (desktopMode) Icons.Default.DesktopWindows else Icons.Default.PhoneAndroid, null) })
+                    }
                 }
             } else {
                 Text(
@@ -561,35 +582,37 @@ private fun BrowserScreen(
                         .weight(1f)
                         .fillMaxWidth()
                 ) {
-                    val viewportWidth = with(density) { maxWidth.roundToPx().coerceAtLeast(1) }
+                    val viewportWidth = (if (desktopMode) 980.dp else maxWidth).value.roundToInt().coerceAtLeast(1)
+                    val themedPageHtml = remember(pageHtml, darkMode) { applyBrowserPageTheme(pageHtml, darkMode) }
                     val renderedPage by produceState<Bitmap?>(
                         initialValue = null,
-                        key1 = pageHtml,
-                        key2 = viewportWidth
+                        key1 = themedPageHtml,
+                        key2 = viewportWidth,
+                        key3 = pageImages
                     ) {
                         value = if (pageHtml.isBlank()) null else withContext(Dispatchers.Default) {
                             val h = runCatching {
-                                measureHeight(pageHtml, viewportWidth).coerceIn(1, 8192)
+                                measureHeight(themedPageHtml, viewportWidth).coerceIn(1, 8192)
                             }.getOrDefault(2048)
-                            runCatching { render(pageHtml, viewportWidth, h) }.getOrNull()
+                            runCatching { render(themedPageHtml, viewportWidth, h, pageImages.toTypedArray()) }.getOrNull()
                         }
                     }
                     val scrollState = rememberScrollState()
+                    val horizontalState = rememberScrollState()
                     if (renderedPage != null) {
-                        val imageHeight = with(density) {
-                            (renderedPage!!.height.toFloat() / density.density).dp
-                        }
+                        val imageHeight = renderedPage!!.height.dp
                         Column(
                             Modifier
                                 .fillMaxSize()
+                                .horizontalScroll(horizontalState)
                                 .verticalScroll(scrollState)
-                                .pointerInput(pageHtml, viewportWidth) {
+                                .pointerInput(pageHtml, viewportWidth, desktopMode) {
                                     detectTapGestures { offset ->
                                         val cssScale = density.density.coerceAtLeast(1f)
                                         val (changedHtml, destination) = dispatchTap(
-                                            offset.x / cssScale,
+                                            (offset.x + horizontalState.value) / cssScale,
                                             (offset.y + scrollState.value) / cssScale,
-                                            pageHtml,
+                                            themedPageHtml,
                                             viewportWidth
                                         )
                                         if (changedHtml != pageHtml) pageHtml = changedHtml
@@ -607,19 +630,9 @@ private fun BrowserScreen(
                                 contentDescription = "Rendered webpage",
                                 contentScale = ContentScale.FillBounds,
                                 modifier = Modifier
-                                    .fillMaxWidth()
+                                    .width(viewportWidth.dp)
                                     .height(imageHeight)
                             )
-                            pageImages.forEachIndexed { index, bitmap ->
-                                Image(
-                                    bitmap = bitmap.asImageBitmap(),
-                                    contentDescription = "Page image ${index + 1}",
-                                    contentScale = ContentScale.Fit,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .wrapContentHeight()
-                                )
-                            }
                         }
                     } else if (pageHtml.isNotBlank()) {
                         Column(Modifier.padding(16.dp)) {
@@ -894,6 +907,18 @@ private fun BrowserScreen(
     }
 }
 
+private fun applyBrowserPageTheme(html: String, darkMode: Boolean): String {
+    if (html.isBlank() || !darkMode) return html
+    val style = """<style id="lite-browser-color-scheme">
+        html, body { background-color: #121212 !important; color: #eeeeee !important; }
+        body { color-scheme: dark; }
+        a { color: #8ab4f8 !important; }
+        input, textarea, select, button { background-color: #242424 !important; color: #eeeeee !important; border-color: #666666 !important; }
+        </style>"""
+    val headEnd = Regex("(?i)</head\\s*>")
+    return if (headEnd.containsMatchIn(html)) html.replaceFirst(headEnd) { style + it.value } else style + html
+}
+
 private suspend fun fetchTextResource(rawUrl: String, limit: Int): String = withContext(Dispatchers.IO) {
     val connection = (URL(rawUrl).openConnection() as HttpURLConnection).apply {
         connectTimeout = 10000
@@ -938,11 +963,11 @@ private suspend fun inlineExternalStylesheets(html: String, baseUrl: String): St
     return result
 }
 
-private suspend fun loadPageImages(html: String, baseUrl: String): List<Bitmap> {
+private suspend fun loadPageImages(html: String, baseUrl: String): List<Bitmap?> {
     val urls = Regex("(?is)<img\\b[^>]*?src\\s*=\\s*['\"]([^'\"]+)['\"]")
-        .findAll(html).map { it.groupValues[1] }.distinct().take(8).toList()
+        .findAll(html).map { it.groupValues[1] }.take(8).toList()
     var decodedPixelBudget = 4_000_000L
-    return urls.mapNotNull { raw ->
+    return urls.map { raw ->
         runCatching {
             if (decodedPixelBudget <= 0L) return@runCatching null
             val url = URL(URL(baseUrl), raw)

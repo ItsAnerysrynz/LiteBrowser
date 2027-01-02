@@ -230,6 +230,17 @@ static int layout_flex(Node *n, int innerx, int cy, int innerw) {
         }
     if (!count)
         return 0;
+    for (int i = 1; i < count; i++) {
+        Node *item = items[i];
+        int basis = bases[i], j = i - 1;
+        while (j >= 0 && items[j]->order > item->order) {
+            items[j + 1] = items[j];
+            bases[j + 1] = bases[j];
+            j--;
+        }
+        items[j + 1] = item;
+        bases[j + 1] = basis;
+    }
     if (reverse) {
         for (int i = 0; i < count / 2; i++) {
             Node *t = items[i];
@@ -238,11 +249,52 @@ static int layout_flex(Node *n, int innerx, int cy, int innerw) {
         }
     }
     if (col) {
-        int yy = cy;
+        int heights[512], total = 0;
         for (int i = 0; i < count; i++) {
             Node *c = items[i];
-            int h = layout(c, innerx, yy, innerw);
-            yy += h + (i + 1 < count ? gap : 0);
+            int h = c->height > 0 ? c->height : (c->flex_basis >= 0 ? c->flex_basis : 0);
+            if (h < 1) h = c->font_size > 0 ? c->font_size + 8 : 24;
+            heights[i] = h;
+            total += h;
+        }
+        int target = n->height > 0 ? (n->box_sizing ? n->height : n->height - n->padding_top - n->padding_bottom - 2 * n->border_width) : total + gap * (count - 1);
+        int free = target - total - gap * (count - 1);
+        if (free > 0) {
+            int grow = 0;
+            for (int i = 0; i < count; i++) grow += items[i]->flex_grow;
+            if (grow > 0) {
+                int used = 0;
+                for (int i = 0; i < count; i++) {
+                    int add = free * items[i]->flex_grow / grow;
+                    heights[i] += add; used += add;
+                }
+                for (int i = 0; used < free && i < count; i++) if (items[i]->flex_grow) { heights[i]++; used++; }
+            }
+        }
+        int occupied = gap * (count - 1);
+        for (int i = 0; i < count; i++) occupied += heights[i];
+        free = target - occupied;
+        if (free < 0) free = 0;
+        int offset = n->justify_content == 1 ? free / 2 : n->justify_content == 2 ? free : n->justify_content == 5 ? free / (count + 1) : n->justify_content == 4 ? free / (count * 2) : 0;
+        int between = gap;
+        if (n->justify_content == 3 && count > 1) between += free / (count - 1);
+        else if (n->justify_content == 4) between += free / count;
+        int yy = cy + offset;
+        for (int i = 0; i < count; i++) {
+            Node *c = items[i];
+            int align = c->align_self ? c->align_self : n->align_items;
+            int cw = c->width > 0 ? c->width : innerw;
+            int xx = innerx;
+            if (align == 1) xx += (innerw - cw) / 2;
+            else if (align == 2) xx += innerw - cw;
+            if (align == 3 || c->width <= 0) cw = innerw;
+            int h = layout(c, xx, yy, cw);
+            if (c->height <= 0 && c->flex_basis < 0 && items[i]->flex_grow > 0) {
+                c->h = heights[i];
+                h = heights[i];
+            }
+            if (align == 3 && c->width <= 0) c->w = innerw;
+            yy += h + (i + 1 < count ? between : 0);
         }
         return yy - cy;
     }
@@ -268,57 +320,121 @@ static int layout_flex(Node *n, int innerx, int cy, int innerw) {
     return totalh;
 }
 static int layout_grid(Node *n, int innerx, int cy, int innerw) {
-    int cols = n->grid_cols > 0        ? n->grid_cols
-               : n->grid_auto_cols > 0 ? innerw / (n->grid_auto_cols + n->column_gap)
-                                       : 2;
+    int cols = n->grid_cols > 0 ? n->grid_cols
+              : n->grid_auto_cols > 0 ? innerw / (n->grid_auto_cols + (n->column_gap > 0 ? n->column_gap : 1))
+                                      : 2;
     cols = clampi(cols, 1, 12);
     int frsum = 0, fixed = 0;
+    int auto_repeat = n->grid_cols <= 0 && n->grid_auto_cols > 0;
     for (int i = 0; i < cols; i++) {
-        frsum += n->grid_fr[i];
-        if (!n->grid_fr[i])
-            fixed += n->grid_tracks[i];
+        frsum += auto_repeat ? 1 : n->grid_fr[i];
+        if (!auto_repeat && !n->grid_fr[i]) fixed += n->grid_tracks[i];
     }
     int remaining = innerw - fixed - n->column_gap * (cols - 1);
-    if (remaining < 0)
-        remaining = 0;
-    int tracks[12];
+    if (remaining < 0) remaining = 0;
+    int tracks[12], row_tracks[512], rowh[512] = {0};
     for (int i = 0; i < cols; i++) {
-        tracks[i] = n->grid_fr[i] ? (frsum ? remaining * n->grid_fr[i] / frsum : remaining / cols)
-                                  : n->grid_tracks[i];
-        if (tracks[i] < 1)
-            tracks[i] = 1;
+        int fr = auto_repeat ? 1 : n->grid_fr[i];
+        tracks[i] = fr ? (frsum ? remaining * fr / frsum : remaining / cols) : n->grid_tracks[i];
+        if (tracks[i] < 1) tracks[i] = 1;
     }
     Node *items[512];
-    int count = 0;
-    for (Node *c = n->first; c && count < 512; c = c->next)
-        if (visible_child(c))
-            items[count++] = c;
-    if (!count)
-        return 0;
-    int rows = (count + cols - 1) / cols, rowh[512] = {0};
-    for (int r = 0; r < rows; r++)
-        for (int col = 0; col < cols; col++) {
-            int idx = n->grid_auto_flow ? col * rows + r : r * cols + col;
-            if (idx >= count)
-                continue;
-            Node *c = items[idx];
-            layout(c, innerx, cy, tracks[col]);
-            c->w = tracks[col];
-            if (c->h > rowh[r])
-                rowh[r] = c->h;
+    int item_col[512], item_row[512], item_cs[512], item_rs[512];
+    int occupied[512][12] = {{0}}, count = 0, rows = n->grid_rows;
+    if (rows < 1) rows = 1;
+    if (rows > 512) rows = 512;
+    for (Node *c = n->first; c && count < 512; c = c->next) {
+        if (!visible_child(c)) continue;
+        items[count] = c;
+        item_col[count] = item_row[count] = 0;
+        item_cs[count] = c->grid_column_span > 0 ? c->grid_column_span : 1;
+        item_rs[count] = c->grid_row_span > 0 ? c->grid_row_span : 1;
+        if (item_cs[count] > cols) item_cs[count] = cols;
+        if (item_rs[count] > 512) item_rs[count] = 512;
+        count++;
+    }
+    if (!count) return 0;
+    int cursor_r = 0, cursor_c = 0;
+    for (int i = 0; i < count; i++) {
+        Node *c = items[i];
+        int explicit_pos = c->grid_column_start > 0 || c->grid_row_start > 0;
+        int r = c->grid_row_start > 0 ? c->grid_row_start - 1 : 0;
+        int col = c->grid_column_start > 0 ? c->grid_column_start - 1 : 0;
+        if (!explicit_pos) {
+            int found = 0;
+            for (int tries = 0; tries < 512 * cols; tries++) {
+                if (n->grid_auto_flow) {
+                    r = cursor_r; col = cursor_c;
+                    cursor_r++;
+                    if (cursor_r >= rows) { cursor_r = 0; cursor_c++; }
+                } else {
+                    r = cursor_r; col = cursor_c;
+                    cursor_c++;
+                    if (cursor_c >= cols) { cursor_c = 0; cursor_r++; }
+                }
+                if (col + item_cs[i] > cols || r + item_rs[i] > 512) continue;
+                int free_cell = 1;
+                for (int rr = r; rr < r + item_rs[i]; rr++)
+                    for (int cc = col; cc < col + item_cs[i]; cc++) if (occupied[rr][cc]) free_cell = 0;
+                if (free_cell) { found = 1; break; }
+            }
+            if (!found) { r = rows; col = 0; }
         }
+        if (r < 0) r = 0;
+        if (col < 0) col = 0;
+        if (col >= cols) col = cols - 1;
+        if (r >= 512) r = 511;
+        if (col + item_cs[i] > cols) item_cs[i] = cols - col;
+        if (r + item_rs[i] > 512) item_rs[i] = 512 - r;
+        item_row[i] = r; item_col[i] = col;
+        if (r + item_rs[i] > rows) rows = r + item_rs[i];
+        for (int rr = r; rr < r + item_rs[i]; rr++)
+            for (int cc = col; cc < col + item_cs[i]; cc++) occupied[rr][cc] = 1;
+    }
+    if (rows > 512) rows = 512;
     int yy = cy;
     for (int r = 0; r < rows; r++) {
-        int xx = innerx;
-        for (int col = 0; col < cols; col++) {
-            int idx = n->grid_auto_flow ? col * rows + r : r * cols + col;
-            if (idx < count) {
-                items[idx]->x = xx;
-                items[idx]->y = yy;
-            }
-            xx += tracks[col] + n->column_gap;
+        row_tracks[r] = r < n->grid_rows ? n->grid_row_tracks[r] : n->grid_auto_rows;
+        if (row_tracks[r] < 0) row_tracks[r] = 0;
+    }
+    for (int i = 0; i < count; i++) {
+        int col = item_col[i], r = item_row[i], cs = item_cs[i], rs = item_rs[i];
+        if (r >= rows) continue;
+        int x = innerx, w = 0;
+        for (int c = 0; c < col; c++) x += tracks[c] + n->column_gap;
+        for (int c = col; c < col + cs; c++) w += tracks[c] + (c + 1 < col + cs ? n->column_gap : 0);
+        int h = layout(items[i], x, yy, w);
+        items[i]->w = w;
+        int each = (h + rs - 1) / rs;
+        for (int rr = r; rr < r + rs && rr < rows; rr++)
+            if (rowh[rr] < each) rowh[rr] = each;
+    }
+    for (int r = 0; r < rows; r++) {
+        if (row_tracks[r] > rowh[r]) rowh[r] = row_tracks[r];
+        if (rowh[r] < 1) rowh[r] = 1;
+    }
+    int row_y[512];
+    yy = cy;
+    for (int r = 0; r < rows; r++) { row_y[r] = yy; yy += rowh[r] + (r + 1 < rows ? n->row_gap : 0); }
+    for (int i = 0; i < count; i++) {
+        int r = item_row[i], col = item_col[i], cs = item_cs[i], rs = item_rs[i];
+        if (r >= rows) continue;
+        int x = innerx, w = 0, h = 0;
+        for (int c = 0; c < col; c++) x += tracks[c] + n->column_gap;
+        for (int c = col; c < col + cs; c++) w += tracks[c] + (c + 1 < col + cs ? n->column_gap : 0);
+        for (int rr = r; rr < r + rs && rr < rows; rr++) h += rowh[rr] + (rr + 1 < r + rs ? n->row_gap : 0);
+        Node *c = items[i];
+        int align = c->align_self ? c->align_self : n->align_items;
+        int justify = n->justify_items;
+        if (c->width > 0 && c->width < w) {
+            if (justify == 1) x += (w - c->width) / 2;
+            else if (justify == 2) x += w - c->width;
+            w = c->width;
         }
-        yy += rowh[r] + (r + 1 < rows ? n->row_gap : 0);
+        layout(c, x, row_y[r], w);
+        if (align == 1) c->y = row_y[r] + (h - c->h) / 2;
+        else if (align == 2) c->y = row_y[r] + h - c->h;
+        else if (align == 3 && c->height <= 0) c->h = h;
     }
     return yy - cy;
 }
@@ -365,6 +481,29 @@ static int layout(Node *n, int x, int y, int avail) {
     int contentw = n->w - extras;
     if (contentw < 1)
         contentw = 1;
+    if (!strcmp(n->tag, "img")) {
+        if (n->width <= 0 && n->width_percent <= 0) {
+            int natural = n->intrinsic_width > 0 ? n->intrinsic_width : 16;
+            int limit = avail - ml - mr - extras;
+            if (limit < 1) limit = 1;
+            contentw = natural < limit ? natural : limit;
+            n->w = contentw + extras;
+        } else {
+            contentw = n->w - extras;
+            if (contentw < 1) contentw = 1;
+        }
+        if (n->height <= 0 && n->intrinsic_width > 0 && n->intrinsic_height > 0)
+            n->h = (int)((long long)contentw * n->intrinsic_height / n->intrinsic_width) + pt + pb + 2 * b;
+        else
+            n->h = (n->box_sizing ? n->height : n->height + pt + pb + 2 * b);
+        if (n->h < 1) n->h = 1;
+        n->h += mt + mb;
+        n->content_x = n->x + b + pl;
+        n->content_y = n->y + b + pt;
+        n->content_w = contentw;
+        n->content_h = n->h - mt - mb - pt - pb - 2 * b;
+        return n->h;
+    }
     if (!strcmp(n->tag, "#text")) {
         int natural = text_width(n->text, n->font_size);
         if (n->letter_spacing) {

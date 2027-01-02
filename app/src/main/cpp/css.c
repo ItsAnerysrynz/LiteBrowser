@@ -217,6 +217,30 @@ static int parse_length(const char *v, int fallback) {
     return (int)(x >= 0 ? x + 0.5 : x - 0.5);
 }
 
+static void parse_grid_track(const char *token, int *minimum, int *fraction) {
+    if (!token || !minimum || !fraction) return;
+    const char *m = strstr(token, "minmax(");
+    if (m) {
+        const char *comma = strchr(m, ',');
+        const char *close = strrchr(m, ')');
+        if (comma && close && close > comma) {
+            char low[48] = {0}, high[48] = {0};
+            size_t a = (size_t)(comma - (m + 7));
+            size_t b = (size_t)(close - comma - 1);
+            if (a >= sizeof(low)) a = sizeof(low) - 1;
+            if (b >= sizeof(high)) b = sizeof(high) - 1;
+            memcpy(low, m + 7, a);
+            memcpy(high, comma + 1, b);
+            *minimum = parse_length(low, 0);
+            *fraction = strstr(high, "fr") ? (atoi(high) > 0 ? atoi(high) : 1) : 0;
+            if (!*fraction) *minimum = parse_length(high, *minimum);
+            return;
+        }
+    }
+    *minimum = parse_length(token, 0);
+    *fraction = strstr(token, "fr") ? (atoi(token) > 0 ? atoi(token) : 1) : 0;
+}
+
 static int parse_length_token(const char *v, int fallback) {
     char token[96];
     size_t n = 0;
@@ -606,6 +630,8 @@ static void declaration(Node *n, char *k, char *v) {
         n->row_gap = parse_length(v, n->row_gap);
     else if (cieq(k, "column-gap"))
         n->column_gap = parse_length(v, n->column_gap);
+    else if (cieq(k, "order"))
+        n->order = atoi(v);
     else if (cieq(k, "flex-direction"))
         n->flex_direction = cieq(v, "column")           ? 1
                             : cieq(v, "row-reverse")    ? 2
@@ -739,35 +765,47 @@ static void declaration(Node *n, char *k, char *v) {
         n->grid_cols = 0;
         char b[256];
         snprintf(b, sizeof(b), "%s", v);
-        char *save = NULL;
-        for (char *t = strtok_r(b, " \t", &save); t && n->grid_cols < 12;
-             t = strtok_r(NULL, " \t", &save)) {
-            int i = n->grid_cols++;
-            n->grid_tracks[i] = parse_length(t, 0);
-            n->grid_fr[i] = strstr(t, "fr") ? (atoi(t) > 0 ? atoi(t) : 1) : 0;
-        }
-        if (strstr(v, "repeat(")) {
-            int count = 0;
-            const char *q = strstr(v, "repeat(") + 7;
-            count = atoi(q);
-            if (count > 0 && count <= 12) {
-                const char *comma = strchr(q, ',');
+        if (strstr(v, "auto-fit") || strstr(v, "auto-fill")) {
+            const char *m = strstr(v, "minmax(");
+            if (m) {
+                const char *comma = strchr(m, ',');
                 if (comma) {
-                    const char *e = strchr(comma, ')');
-                    if (e) {
-                        char track[32] = {0};
-                        size_t l = (size_t)(e - comma - 1);
-                        if (l > 31)
-                            l = 31;
-                        memcpy(track, comma + 1, l);
-                        int val = parse_length(track, 0), fr = strstr(track, "fr") ? 1 : 0;
-                        n->grid_cols = count;
-                        for (int i = 0; i < count; i++) {
-                            n->grid_tracks[i] = val;
-                            n->grid_fr[i] = fr;
-                        }
+                    char low[48] = {0};
+                    size_t len = (size_t)(comma - (m + 7));
+                    if (len >= sizeof(low)) len = sizeof(low) - 1;
+                    memcpy(low, m + 7, len);
+                    n->grid_auto_cols = parse_length(low, 160);
+                }
+            }
+            n->grid_cols = 0;
+        } else if (strstr(v, "repeat(")) {
+            const char *q = strstr(v, "repeat(") + 7;
+            int count = atoi(q);
+            const char *comma = strchr(q, ',');
+            if (count > 0 && count <= 12 && comma) {
+                const char *track = comma + 1;
+                while (isspace((unsigned char)*track)) track++;
+                const char *close = strrchr(track, ')');
+                if (close) {
+                    char token[96] = {0};
+                    size_t len = (size_t)(close - track);
+                    if (len >= sizeof(token)) len = sizeof(token) - 1;
+                    memcpy(token, track, len);
+                    int minimum = 0, fraction = 0;
+                    parse_grid_track(token, &minimum, &fraction);
+                    n->grid_cols = count;
+                    for (int i = 0; i < count; i++) {
+                        n->grid_tracks[i] = minimum;
+                        n->grid_fr[i] = fraction;
                     }
                 }
+            }
+        } else {
+            char *save = NULL;
+            for (char *t = strtok_r(b, " \t", &save); t && n->grid_cols < 12;
+                 t = strtok_r(NULL, " \t", &save)) {
+                int i = n->grid_cols++;
+                parse_grid_track(t, &n->grid_tracks[i], &n->grid_fr[i]);
             }
         }
     } else if (cieq(k, "width")) {
@@ -1188,6 +1226,40 @@ static int simple_match(Node *n, const char *s, size_t len, int *spec) {
                         ok = idx > 0 && idx % 2 == 0;
                     else
                         ok = idx == atoi(a);
+                } else if (!strcmp(name, "empty")) {
+                    ok = n->first == NULL && (!n->text || n->text[0] == 0);
+                } else if (!strcmp(name, "checked")) {
+                    ok = dom_get_attribute(n, "checked") != NULL;
+                } else if (!strcmp(name, "disabled")) {
+                    ok = dom_get_attribute(n, "disabled") != NULL;
+                } else if (!strcmp(name, "enabled")) {
+                    ok = dom_get_attribute(n, "disabled") == NULL;
+                } else if (!strcmp(name, "required")) {
+                    ok = dom_get_attribute(n, "required") != NULL;
+                } else if (!strcmp(name, "optional")) {
+                    ok = dom_get_attribute(n, "required") == NULL;
+                } else if (!strcmp(name, "first-of-type") || !strcmp(name, "last-of-type") ||
+                           !strcmp(name, "only-of-type") || !strcmp(name, "nth-of-type")) {
+                    int type_index = 0, type_total = 0, type_last = 0;
+                    for (Node *c = n->parent ? n->parent->first : NULL; c; c = c->next) {
+                        if (c->tag && cieq(c->tag, n->tag)) {
+                            type_total++;
+                            if (c == n) type_index = type_total;
+                            type_last = c == n;
+                        }
+                    }
+                    if (!strcmp(name, "first-of-type"))
+                        ok = type_index == 1;
+                    else if (!strcmp(name, "last-of-type"))
+                        ok = type_last;
+                    else if (!strcmp(name, "only-of-type"))
+                        ok = type_total == 1;
+                    else if (arg) {
+                        char *a = trim(arg);
+                        if (!strcmp(a, "odd")) ok = type_index % 2 == 1;
+                        else if (!strcmp(a, "even")) ok = type_index > 0 && type_index % 2 == 0;
+                        else ok = type_index == atoi(a);
+                    } else ok = 0;
                 } else if (!strcmp(name, "not") && arg) {
                     int sub = 0;
                     ok = !simple_match(n, arg, strlen(arg), &sub);
@@ -1430,6 +1502,18 @@ static int media_group_matches(const char *group) {
         minw = parse_length(q + 7, minw);
     int ok =
         (minw < 0 || active_viewport_width >= minw) && (maxw < 0 || active_viewport_width <= maxw);
+    if (strstr(copy, "orientation")) {
+        q = strchr(strstr(copy, "orientation"), ':');
+        if (q) {
+            q++;
+            while (isspace((unsigned char)*q)) q++;
+            if (!strncmp(q, "portrait", 8) && active_viewport_width > 600) ok = 0;
+            if (!strncmp(q, "landscape", 9) && active_viewport_width <= 600) ok = 0;
+        }
+    }
+    if (strstr(copy, "hover: hover") || strstr(copy, "hover:hover") ||
+        strstr(copy, "pointer: fine") || strstr(copy, "pointer:fine"))
+        ok = 0;
     q = strstr(copy, "prefers-color-scheme");
     if (q) {
         q = strchr(q, ':');

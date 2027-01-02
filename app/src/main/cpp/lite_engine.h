@@ -60,7 +60,7 @@ struct Node {
     struct Node *parent, *first, *last, *next;
     int display_none, display, float_mode, position;
     int flex_direction, flex_wrap, justify_content, align_items, align_self, align_content;
-    int flex_grow, flex_shrink, flex_basis; /* flex-basis: -1 means auto */
+    int flex_grow, flex_shrink, flex_basis, order; /* flex-basis: -1 means auto */
     int gap, row_gap, column_gap, grid_cols, grid_rows, grid_tracks[12], grid_fr[12],
         grid_row_tracks[12], grid_row_fr[12];
     int grid_column_start, grid_column_span, grid_row_start, grid_row_span, justify_items;
@@ -82,6 +82,7 @@ struct Node {
     int line_height, letter_spacing, z_index, visibility, text_transform, font_italic, white_space;
     char *font_family, *font_variation;
     int width, height, min_width, max_width;
+    int intrinsic_width, intrinsic_height;
     int x, y, w, h, content_x, content_y, content_w, content_h;
 };
 
