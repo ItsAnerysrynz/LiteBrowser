@@ -916,7 +916,14 @@ private fun applyBrowserPageTheme(html: String, darkMode: Boolean): String {
         input, textarea, select, button { background-color: #242424 !important; color: #eeeeee !important; border-color: #666666 !important; }
         </style>"""
     val headEnd = Regex("(?i)</head\\s*>")
-    return if (headEnd.containsMatchIn(html)) html.replaceFirst(headEnd) { style + it.value } else style + html
+
+    return if (headEnd.containsMatchIn(html)) {
+        headEnd.replaceFirst(html) { match ->
+            style + match.value
+        }
+    } else {
+        style + html
+    }
 }
 
 private suspend fun fetchTextResource(rawUrl: String, limit: Int): String = withContext(Dispatchers.IO) {
