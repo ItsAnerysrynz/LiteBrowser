@@ -149,19 +149,37 @@ static void overlay_android_text(JNIEnv *env, jobject bitmap, Node *root) {
     jc.typeface_cls = (*env)->FindClass(env, "android/graphics/Typeface");
     jc.create_typeface = (*env)->GetStaticMethodID(
         env, jc.typeface_cls, "create", "(Ljava/lang/String;I)Landroid/graphics/Typeface;");
+    if ((*env)->ExceptionCheck(env)) {
+        (*env)->ExceptionClear(env);
+        jc.create_typeface = NULL;
+    }
 
     jclass version_cls = (*env)->FindClass(env, "android/os/Build$VERSION");
     jfieldID sdk_field = (*env)->GetStaticFieldID(env, version_cls, "SDK_INT", "I");
     jint sdk = (*env)->GetStaticIntField(env, version_cls, sdk_field);
-    if (sdk >= 26)
+    if (sdk >= 26) {
         jc.set_variation = (*env)->GetMethodID(env, paint_cls, "setFontVariationSettings",
                                                "(Ljava/lang/String;)Z");
-    if (sdk >= 28)
+        if ((*env)->ExceptionCheck(env)) {
+            (*env)->ExceptionClear(env);
+            jc.set_variation = NULL;
+        }
+    }
+    if (sdk >= 28) {
         jc.create_weighted_typeface = (*env)->GetStaticMethodID(
             env, jc.typeface_cls, "create", "(Ljava/lang/String;IZ)Landroid/graphics/Typeface;");
+        if ((*env)->ExceptionCheck(env)) {
+            (*env)->ExceptionClear(env);
+            jc.create_weighted_typeface = NULL;
+        }
+    }
     (*env)->DeleteLocalRef(env, version_cls);
 
-    draw_native_text_cached(env, canvas, paint, &jc, root, 100);
+    if (jc.set_color && jc.set_size && jc.set_typeface && jc.set_bold && jc.set_skew &&
+        jc.set_spacing && jc.break_text && jc.draw_text && jc.typeface_cls &&
+        (jc.create_typeface || jc.create_weighted_typeface)) {
+        draw_native_text_cached(env, canvas, paint, &jc, root, 100);
+    }
     (*env)->PopLocalFrame(env, NULL);
 }
 
