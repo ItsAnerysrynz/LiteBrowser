@@ -75,6 +75,8 @@ struct Node {
     int margin, margin_top, margin_right, margin_bottom, margin_left;
     int padding, padding_top, padding_right, padding_bottom, padding_left;
     int border_width, border_radius, opacity; /* opacity: 0..100 */
+    int outline_width, outline_offset;
+    uint32_t outline_color;
     int shadow_x, shadow_y, shadow_blur;
     uint32_t shadow_color;
     int offset_top, offset_right, offset_bottom, offset_left;

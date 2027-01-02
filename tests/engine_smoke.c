@@ -16,6 +16,12 @@ static void remove_current_listeners(LiteEvent *e, void *u) {
 }
 
 int main(void) {
+ char *oversized = malloc(8u * 1024u * 1024u + 2u);
+ assert(oversized);
+ memset(oversized, 'x', 8u * 1024u * 1024u + 1u);
+ oversized[8u * 1024u * 1024u + 1u] = 0;
+ assert(dom_parse(oversized) == NULL);
+ free(oversized);
  const char *html="<html><head><style>p{color:#ff0000;margin:4px} .note{padding:8px} #hero{background:#eeeeee}</style></head><body><p id='hero' class='note'>Hello <b>world</b></p></body></html>";
  Node *root=dom_parse(html);assert(root);css_apply(root,360);layout_tree(root,360);
  Node *body=root->first;while(body&&strcmp(body->tag,"html"))body=body->next;assert(body);
@@ -59,6 +65,14 @@ int main(void) {
  assert(gradient->shadow_x==0&&gradient->shadow_y==8&&gradient->shadow_blur==24&&gradient->shadow_color==0x2316213au);
  dom_free(root);
 
+ /* Outline painting and generated pseudo-element attribute content. */
+ root=dom_parse("<style>.focus:focus-visible{outline:1px solid #202124;outline-offset:-1px}.tip:after{content:attr(data-tooltip);display:inline-block;width:20px;height:10px;background:#ff0000}</style><button class='focus' data-lite-focus-visible='true'></button><span class='tip' data-tooltip='help'></span>");
+ css_apply(root,120);layout_tree(root,120);
+ Node *focus=dom_query_selector(root,".focus"),*tip=dom_query_selector(root,".tip");
+ assert(focus&&focus->outline_width==1&&focus->outline_color==0xff202124u&&focus->outline_offset==-1);
+ assert(tip&&tip->last&&tip->last->text&&strcmp(tip->last->text,"help")==0&&tip->last->background==0xffff0000u);
+ dom_free(root);
+
  /* HTML declaration skipping, void elements, and common character references. */
  root=dom_parse("<!doctype html><html><body><p>A&amp;B &lt; C&nbsp; &#169;</p><img src='x.png'><input disabled /></body></html>");
  assert(root);Node *entity=dom_query_selector(root,"p");assert(entity);
@@ -100,6 +114,24 @@ int main(void) {
  assert(dom_query_selector(root,".box > p:first-child + p")==second);
  Node *matches[4];assert(dom_query_selector_all(root,".box > p:nth-child(2)",matches,4)==1&&matches[0]==second);
  dom_free(root);
+
+ /* CSS variables, declaration tokenization, @supports, selector state and nth formulas. */
+ root=dom_parse("<style>.vars{--accent:#123456;--label:'left;right';color:var(--accent);width:calc(50% - 10px)} @supports (display: grid){.vars{display:grid}} .items>i:nth-child(2n+1){background:red} a:hover{color:blue}</style><div class='vars'></div><section class='items'><i>A</i><i>B</i><i>C</i><i>D</i></section><a href='#' data-lite-hover='true'>link</a>");
+ css_apply(root,200);
+ Node *vars=dom_query_selector(root,".vars"),*items=dom_query_selector(root,".items"),*link=dom_query_selector(root,"a");
+ assert(vars&&vars->color==0xff123456u&&vars->display==LITE_DISPLAY_GRID&&vars->width==90);
+ assert(items&&items->first&&items->first->background==0xffff0000u&&items->first->next->next->background==0xffff0000u);
+ assert(link&&link->color==0xff0000ffu);
+ dom_free(root);
+
+ /* CSS comments and quoted delimiters do not split declaration or rule parsing. */
+ root=dom_parse("<style>/* { ignored } */ .commented{content:'a;b}c'; /* x:y; */ color:rgb(1, 2, 3)}</style><div class='commented'></div>");
+ css_apply(root,240);Node *commented=dom_query_selector(root,".commented");assert(commented&&commented->color==0xff010203u);dom_free(root);
+
+ /* Reapplying CSS at another viewport clears stale media-query computed values. */
+ root=dom_parse("<style>.responsive{color:black}@media (min-width: 500px){.responsive{color:red;width:80px}}</style><div class='responsive'></div>");
+ css_apply(root,600);Node *responsive_node=dom_query_selector(root,".responsive");assert(responsive_node&&responsive_node->color==0xffff0000u&&responsive_node->width==80);
+ css_apply(root,320);assert(responsive_node->color==0xff000000u&&responsive_node->width==0);dom_free(root);
 
  /* Event dispatch: capture -> target -> bubble, once listener is removed. */
  root=dom_create_element("root");

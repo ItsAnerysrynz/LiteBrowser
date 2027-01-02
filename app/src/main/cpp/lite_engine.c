@@ -209,6 +209,10 @@ JNIEXPORT jstring JNICALL Java_id_litebrowser_MainActivity_nativeExtractText(JNI
     if (!s)
         return (*env)->NewStringUTF(env, "");
     Node *r = dom_parse(s);
+    if (!r) {
+        (*env)->ReleaseStringUTFChars(env, input, s);
+        return (*env)->NewStringUTF(env, "");
+    }
     css_apply(r, 360);
     char *out = (char *)calloc(1, 65536);
     size_t n = 0;
@@ -372,9 +376,13 @@ JNIEXPORT jint JNICALL Java_id_litebrowser_MainActivity_nativeMeasureHeight(JNIE
     if (!s)
         return 1;
     Node *root = dom_parse(s);
+    if (!root) {
+        (*env)->ReleaseStringUTFChars(env, input, s);
+        return 1;
+    }
     css_apply(root, width);
     layout_tree(root, width);
-    int height = root ? root->h : 1;
+    int height = root->h;
     if (root) {
         for (Node *c = root->first; c; c = c->next) {
             int bottom = c->y + c->h;

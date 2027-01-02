@@ -229,10 +229,13 @@ static const char *find_rawtext_close(const char *p, const char *tag) {
     return NULL;
 }
 Node *dom_parse(const char *html) {
+    if (!html || strlen(html) > 8u * 1024u * 1024u)
+        return NULL;
     Node *root = node_new("document"), *cur = root;
     const char *p = html;
-    if (!root || !html)
-        return root;
+    size_t node_count = 1;
+    if (!root)
+        return NULL;
     while (p && *p) {
         if (*p == '<') {
             if (!strncmp(p, "<!--", 4)) {
@@ -279,6 +282,10 @@ Node *dom_parse(const char *html) {
                 p = e + 1;
                 continue;
             }
+            if (node_count >= 100000u) {
+                free(tag);
+                break;
+            }
             Node *n = node_new(tag);
             free(tag);
             if (!n) {
@@ -292,6 +299,7 @@ Node *dom_parse(const char *html) {
             n->alt = attr_value(q, "alt");
             parse_attributes(n, q);
             add_child(cur, n);
+            node_count++;
             const char *tail = e;
             while (tail > p && isspace((unsigned char)tail[-1]))
                 tail--;
@@ -307,10 +315,13 @@ Node *dom_parse(const char *html) {
                 const char *close = find_rawtext_close(p, n->tag);
                 const char *end = close ? close : p + strlen(p);
                 if (end > p) {
-                    Node *raw = node_new("#text");
-                    if (raw) {
-                        raw->text = dup_range(p, (size_t)(end - p));
-                        add_child(n, raw);
+                    if (node_count < 100000u) {
+                        Node *raw = node_new("#text");
+                        if (raw) {
+                            raw->text = dup_range(p, (size_t)(end - p));
+                            add_child(n, raw);
+                            node_count++;
+                        }
                     }
                 }
                 p = end;
@@ -326,13 +337,17 @@ Node *dom_parse(const char *html) {
                     break;
                 }
             if (nonspace) {
-                Node *n = node_new("#text");
-                if (n) {
-                    n->text = decode_entities(p, (size_t)(e - p));
-                    if (n->text)
-                        add_child(cur, n);
-                    else
-                        dom_free(n);
+                if (node_count < 100000u) {
+                    Node *n = node_new("#text");
+                    if (n) {
+                        n->text = decode_entities(p, (size_t)(e - p));
+                        if (n->text) {
+                            add_child(cur, n);
+                            node_count++;
+                        } else {
+                            dom_free(n);
+                        }
+                    }
                 }
             }
             p = e;

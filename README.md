@@ -57,7 +57,9 @@ The stylesheet from [akhirpekan.studio](https://akhirpekan.studio/) is **not ful
 - Border radius is uniform; shadows are a software approximation and only the first shadow layer is interpreted. Gradient support is limited to simple two-stop linear gradients.
 - Transform support is limited; rotate, skew, 3D, transform-origin, and full transform-list composition are not implemented.
 - Pseudo-element support is limited to simple textual content. `attr()`, counters, generated images, and full pseudo-element cascade behavior are not supported.
-- CSS parsing/cascade/selectors and HTML parsing are deliberately limited and are not equivalent to a browser-standard implementation.
+- CSS parsing/cascade/selectors remain a subset: selector matching covers common type/class/id/attribute selectors, descendant/child/adjacent-sibling combinators, structural pseudo-classes, `:not()`, and selected interaction-state pseudo-classes. Full `:is()` / `:where()` / `:has()`, complex attribute flags/operators, namespaces, and the complete Selectors Level 4 grammar are not implemented.
+- Stylesheet parsing now handles nested blocks, comments, quoted delimiters, selector lists with functional arguments, `@media`, and a conservative subset of `@supports`. Unknown at-rules and unsupported declarations are ignored; this is not a full CSS Syntax or CSSOM implementation.
+- CSS custom properties and nested `var()` fallbacks are supported with bounded resolution. Full token-stream semantics, registered properties, `@property`, and cycle diagnostics are not implemented.
 
 Therefore, LITE can now consume more of the computed styling used by this site, but it should not be expected to reproduce the site pixel-for-pixel. Remote web fonts, background texture, backdrop blur, transitions/animations, and some responsive/layout behavior remain visible gaps.
 
@@ -111,3 +113,22 @@ The Android build intentionally fails with a clear CMake error when QuickJS is m
 The native layout engine includes incremental Flexbox and CSS Grid support. Recent additions include stable `order` sorting for flex items, `flex-flow`, cross-axis alignment for column flex containers, explicit grid row/column placement, row and column spans, explicit row sizing, automatic row sizing, and `repeat()` / `minmax()` / `fr` track parsing for common grid templates. `repeat(auto-fit|auto-fill, minmax(...))` uses the minimum track size to calculate responsive equal-width columns.
 
 This remains a lightweight browser layout implementation, not a complete CSS Formatting Context. Complex intrinsic sizing, full min/max-content algorithms, subgrid, named grid lines/areas, dense auto-placement, baseline alignment, writing modes, percentage block-axis sizing, and full Flexbox multi-line `align-content` behavior are not yet implemented.
+
+
+## Resource and script safety
+
+- Page, stylesheet, and image requests are restricted to HTTP(S); URL credentials and unsupported schemes are rejected.
+- Redirects are handled manually, limited to five hops, and HTTPS-to-HTTP downgrades are rejected.
+- Network reads enforce byte limits and connection/read timeouts. Stylesheets have a combined one-megabyte budget, and image decoding has per-image dimension and aggregate pixel budgets.
+- The native DOM parser rejects input larger than 8 MiB and stops after 100,000 nodes.
+- When QuickJS is bundled, each page-script runtime is limited to 32 MiB, a 512 KiB stack, a 2 MiB source payload, and a 1.5-second execution budget.
+- Application backup is disabled. The browser continues to use its own native rendering engine; it does not use Android WebView.
+
+These limits reduce resource-exhaustion and unsafe-scheme risks; they are not a complete browser security sandbox. The current engine does not yet implement a standards-complete origin model, cookie isolation, CSP, or full browser process isolation. Avoid using it for sensitive authentication until those protections are implemented and audited.
+
+
+## CSS engine improvements
+
+The CSS parser now tokenizes declarations without splitting semicolons or colons inside quoted strings and functions, ignores comments safely, and scans nested stylesheet blocks while respecting quoted braces. It supports conditional `@media` and a conservative `@supports` subset, CSS custom properties with `var()` fallbacks, `!important` passes, and additional structural selector matching including `an+b` forms of `:nth-child()`. Reapplying styles at a different viewport resets computed styles first, preventing stale media-query values from remaining active.
+
+The CSS engine is still a purpose-built subset. It does not claim full CSS standards compliance, and unsupported declarations are ignored rather than emulated inaccurately.

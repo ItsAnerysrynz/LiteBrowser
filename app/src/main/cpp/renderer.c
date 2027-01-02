@@ -366,6 +366,19 @@ static void paint(Node *n, uint32_t *p, int W, int H, int inherited_opacity) {
                                  c->w + spread * 2, c->h + spread * 2, radius + spread, shadow);
                 }
             }
+            if (c->outline_width > 0) {
+                int gap = c->outline_offset;
+                int thickness = c->outline_width;
+                int ox = c->x - gap - thickness;
+                int oy = c->y - gap - thickness;
+                int ow = c->w + 2 * (gap + thickness);
+                int oh = c->h + 2 * (gap + thickness);
+                uint32_t outline = with_opacity(c->outline_color ? c->outline_color : 0xff000000u, opacity);
+                rounded_rect(p, W, H, ox, oy, ow, thickness, radius + gap + thickness, outline);
+                rounded_rect(p, W, H, ox, oy + oh - thickness, ow, thickness, radius + gap + thickness, outline);
+                rounded_rect(p, W, H, ox, oy + thickness, thickness, oh - 2 * thickness, radius + gap + thickness, outline);
+                rounded_rect(p, W, H, ox + ow - thickness, oy + thickness, thickness, oh - 2 * thickness, radius + gap + thickness, outline);
+            }
             if (c->border_width > 0)
                 rounded_rect(p, W, H, c->x, c->y, c->w, c->h, radius,
                              with_opacity(c->border_color, opacity));

@@ -2,8 +2,38 @@
 #include <jni.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #ifdef LITE_WITH_QUICKJS
 #include "quickjs.h"
+
+#define LITE_JS_MEMORY_LIMIT (32u * 1024u * 1024u)
+#define LITE_JS_SOURCE_LIMIT (2u * 1024u * 1024u)
+#define LITE_HTML_INPUT_LIMIT (8u * 1024u * 1024u)
+#define LITE_JS_EXECUTION_NS (1500LL * 1000LL * 1000LL)
+
+static int64_t js_deadline_ns(void) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0;
+    return (int64_t)ts.tv_sec * 1000000000LL + ts.tv_nsec + LITE_JS_EXECUTION_NS;
+}
+
+static int js_interrupt(JSRuntime *rt, void *opaque) {
+    (void)rt;
+    const int64_t deadline = *(const int64_t *)opaque;
+    struct timespec ts;
+    if (deadline <= 0 || clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 1;
+    return (int64_t)ts.tv_sec * 1000000000LL + ts.tv_nsec >= deadline;
+}
+
+static JSRuntime *lite_new_js_runtime(int64_t *deadline) {
+    JSRuntime *rt = JS_NewRuntime();
+    if (!rt) return NULL;
+    JS_SetMemoryLimit(rt, LITE_JS_MEMORY_LIMIT);
+    JS_SetMaxStackSize(rt, 512u * 1024u);
+    *deadline = js_deadline_ns();
+    JS_SetInterruptHandler(rt, js_interrupt, deadline);
+    return rt;
+}
 
 typedef struct JsListener {
     Node *node;
@@ -16,6 +46,7 @@ typedef struct JsListener {
 static JSClassID node_class_id;
 static JSClassID event_class_id;
 static Node *document_root;
+static size_t created_node_count;
 static JsListener *active_listeners;
 static JSValue wrap_node(JSContext *ctx, Node *node);
 static Node *unwrap_node(JSContext *ctx, JSValueConst value) { return JS_GetOpaque(value, node_class_id); }
@@ -186,8 +217,8 @@ static JSValue document_ready(JSContext*ctx,JSValueConst self,int argc,JSValueCo
 static JSValue document_by_id(JSContext*ctx,JSValueConst self,int argc,JSValueConst*argv){(void)self;if(!argc)return JS_ThrowTypeError(ctx,"id required");const char*s=JS_ToCString(ctx,argv[0]);if(!s)return JS_EXCEPTION;Node*n=dom_get_element_by_id(document_root,s);JS_FreeCString(ctx,s);return n?wrap_node(ctx,n):JS_NULL;}
 static JSValue document_query(JSContext*ctx,JSValueConst self,int argc,JSValueConst*argv){(void)self;if(!argc)return JS_ThrowTypeError(ctx,"selector required");const char*s=JS_ToCString(ctx,argv[0]);if(!s)return JS_EXCEPTION;Node*n=dom_query_selector(document_root,s);JS_FreeCString(ctx,s);return n?wrap_node(ctx,n):JS_NULL;}
 static JSValue document_all(JSContext*ctx,JSValueConst self,int argc,JSValueConst*argv){(void)self;if(!argc)return JS_ThrowTypeError(ctx,"selector required");const char*s=JS_ToCString(ctx,argv[0]);if(!s)return JS_EXCEPTION;Node*items[512];size_t count=dom_query_selector_all(document_root,s,items,512);JS_FreeCString(ctx,s);JSValue a=JS_NewArray(ctx);for(size_t i=0;i<count;i++)JS_SetPropertyUint32(ctx,a,(uint32_t)i,wrap_node(ctx,items[i]));return a;}
-static JSValue document_create(JSContext*ctx,JSValueConst self,int argc,JSValueConst*argv){(void)self;if(!argc)return JS_ThrowTypeError(ctx,"tag required");const char*s=JS_ToCString(ctx,argv[0]);if(!s)return JS_EXCEPTION;Node*n=dom_create_element(s);JS_FreeCString(ctx,s);return n?wrap_node(ctx,n):JS_EXCEPTION;}
-static JSValue document_text(JSContext*ctx,JSValueConst self,int argc,JSValueConst*argv){(void)self;if(!argc)return JS_ThrowTypeError(ctx,"text required");const char*s=JS_ToCString(ctx,argv[0]);if(!s)return JS_EXCEPTION;Node*n=dom_create_text_node(s);JS_FreeCString(ctx,s);return n?wrap_node(ctx,n):JS_EXCEPTION;}
+static JSValue document_create(JSContext*ctx,JSValueConst self,int argc,JSValueConst*argv){(void)self;if(!argc)return JS_ThrowTypeError(ctx,"tag required");if(created_node_count>=50000u)return JS_ThrowRangeError(ctx,"DOM node limit exceeded");const char*s=JS_ToCString(ctx,argv[0]);if(!s)return JS_EXCEPTION;Node*n=dom_create_element(s);JS_FreeCString(ctx,s);if(n)created_node_count++;return n?wrap_node(ctx,n):JS_EXCEPTION;}
+static JSValue document_text(JSContext*ctx,JSValueConst self,int argc,JSValueConst*argv){(void)self;if(!argc)return JS_ThrowTypeError(ctx,"text required");if(created_node_count>=50000u)return JS_ThrowRangeError(ctx,"DOM node limit exceeded");const char*s=JS_ToCString(ctx,argv[0]);if(!s)return JS_EXCEPTION;Node*n=dom_create_text_node(s);JS_FreeCString(ctx,s);if(n)created_node_count++;return n?wrap_node(ctx,n):JS_EXCEPTION;}
 static JSClassDef node_class={"LiteNode",NULL,NULL,NULL,NULL};
 static JSClassDef event_class={"LiteEvent",NULL,NULL,NULL,NULL};
 int lite_js_bind_dom(void *opaque_ctx,Node*root){
@@ -231,7 +262,13 @@ static Node *find_event_target(Node *node,int x,int y) {
 static jstring dispatch_html_event(JNIEnv*env,jstring html,jstring source,jint width,jfloat x,jfloat y,const char*type){
     const char*markup=(*env)->GetStringUTFChars(env,html,NULL);const char*src=(*env)->GetStringUTFChars(env,source,NULL);
     if(!markup||!src){if(markup)(*env)->ReleaseStringUTFChars(env,html,markup);if(src)(*env)->ReleaseStringUTFChars(env,source,src);return (*env)->NewStringUTF(env,"");}
-    Node*root=dom_parse(markup);JSRuntime*rt=JS_NewRuntime();JSContext*ctx=JS_NewContext(rt);char*out=NULL;
+    if (strlen(markup) > LITE_HTML_INPUT_LIMIT || strlen(src) > LITE_JS_SOURCE_LIMIT) {
+        jstring rejected = (*env)->NewStringUTF(env, "");
+        (*env)->ReleaseStringUTFChars(env,html,markup);
+        (*env)->ReleaseStringUTFChars(env,source,src);
+        return rejected;
+    }
+    Node*root=dom_parse(markup);created_node_count=0;int64_t deadline=0;JSRuntime*rt=lite_new_js_runtime(&deadline);JSContext*ctx=rt?JS_NewContext(rt):NULL;char*out=NULL;
     if(root&&rt&&ctx&&lite_js_bind_dom(ctx,root)){
         JSValue value=JS_Eval(ctx,src,strlen(src),"<page>",JS_EVAL_TYPE_GLOBAL);if(JS_IsException(value)){JSValue ex=JS_GetException(ctx);JS_FreeValue(ctx,ex);}JS_FreeValue(ctx,value);
         css_apply(root,width);layout_tree(root,width);Node*target=find_event_target(root,(int)x,(int)y);
@@ -243,7 +280,13 @@ static jstring dispatch_html_event(JNIEnv*env,jstring html,jstring source,jint w
 }
 static jstring evaluate_html(JNIEnv*env,jstring html,jstring source){
     const char*markup=(*env)->GetStringUTFChars(env,html,NULL);const char*src=(*env)->GetStringUTFChars(env,source,NULL);if(!markup||!src){if(markup)(*env)->ReleaseStringUTFChars(env,html,markup);if(src)(*env)->ReleaseStringUTFChars(env,source,src);return (*env)->NewStringUTF(env,"");}
-    Node*root=dom_parse(markup);JSRuntime*rt=JS_NewRuntime();JSContext*ctx=JS_NewContext(rt);char*out=NULL;
+    if (strlen(markup) > LITE_HTML_INPUT_LIMIT || strlen(src) > LITE_JS_SOURCE_LIMIT) {
+        jstring rejected = (*env)->NewStringUTF(env, "");
+        (*env)->ReleaseStringUTFChars(env,html,markup);
+        (*env)->ReleaseStringUTFChars(env,source,src);
+        return rejected;
+    }
+    Node*root=dom_parse(markup);created_node_count=0;int64_t deadline=0;JSRuntime*rt=lite_new_js_runtime(&deadline);JSContext*ctx=rt?JS_NewContext(rt):NULL;char*out=NULL;
     if(root&&rt&&ctx&&lite_js_bind_dom(ctx,root)){JSValue v=JS_Eval(ctx,src,strlen(src),"<page>",JS_EVAL_TYPE_GLOBAL);if(JS_IsException(v)){JSValue ex=JS_GetException(ctx);JS_FreeValue(ctx,ex);}JS_FreeValue(ctx,v);LiteEvent ready={0};ready.type="DOMContentLoaded";ready.bubbles=1;dom_dispatch_event(root,&ready);LiteEvent load={0};load.type="load";load.bubbles=0;dom_dispatch_event(root,&load);out=dom_serialize(root);}
     jstring result=(*env)->NewStringUTF(env,out?out:markup);free(out);if(ctx){free_js_listeners(ctx);JS_FreeContext(ctx);}if(rt)JS_FreeRuntime(rt);if(root)dom_free(root);
     (*env)->ReleaseStringUTFChars(env,html,markup);(*env)->ReleaseStringUTFChars(env,source,src);return result;

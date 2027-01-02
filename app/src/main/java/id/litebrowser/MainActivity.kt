@@ -14,6 +14,8 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.rememberTransformableState
+import androidx.compose.foundation.gestures.transformable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -36,10 +38,14 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
+import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.xmlpull.v1.XmlPullParser
@@ -219,6 +225,8 @@ private fun BrowserScreen(
     onAccentChange: (Long) -> Unit
 ) {
     val context = LocalContext.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    val focusManager = LocalFocusManager.current
     val prefs = remember { context.getSharedPreferences("lite_browser", Context.MODE_PRIVATE) }
     val scope = rememberCoroutineScope()
     val home = remember { readHomeConfig(context) }
@@ -248,6 +256,7 @@ private fun BrowserScreen(
     var downloadEntries by remember { mutableStateOf(emptyList<DownloadEntry>()) }
     var incognito by remember { mutableStateOf(false) }
     var desktopMode by remember { mutableStateOf(prefs.getBoolean("desktop_mode", false)) }
+    var pageZoom by remember { mutableFloatStateOf(1f) }
     var dialog by remember { mutableStateOf("") }
     val jsAvailable = remember { runCatching { hasJavaScript() }.getOrDefault(false) }
 
@@ -278,10 +287,27 @@ private fun BrowserScreen(
     fun navigate(raw: String, addToHistory: Boolean = true) {
         val input = raw.trim()
         if (input.isBlank()) return
-        val target = if (input.startsWith("http://", true) || input.startsWith("https://", true)) input
-        else if (input.contains(".") && !input.contains(" ")) "https://$input"
-        else "https://www.google.com/search?q=" + java.net.URLEncoder.encode(input, "UTF-8")
+        val hasWhitespace = input.any { it.isWhitespace() }
+        val hasScheme = input.startsWith("http://", true) || input.startsWith("https://", true)
+        val hostLike = !hasWhitespace && (
+            hasScheme || input.equals("localhost", true) || input.startsWith("localhost:", true) ||
+                Regex("^(?:[A-Za-z0-9-]+\\.)+[A-Za-z]{2,}(?::[0-9]{1,5})?(?:[/#?].*)?$").matches(input) ||
+                Regex("^\\d{1,3}(?:\\.\\d{1,3}){3}(?::[0-9]{1,5})?(?:[/#?].*)?$").matches(input)
+        )
+        val target = when {
+            input.startsWith("http://", true) || input.startsWith("https://", true) -> input
+            hasScheme -> input
+            hostLike -> "https://$input"
+            else -> "https://www.google.com/search?q=" + java.net.URLEncoder.encode(input, "UTF-8")
+        }
+        if (!isAllowedWebUrl(target)) {
+            pageTitle = "Unsupported address"
+            pageText = "Only valid HTTP and HTTPS addresses are supported."
+            return
+        }
 
+        keyboard?.hide()
+        focusManager.clearFocus()
         val token = ++navToken
         address = target
         loading = true
@@ -393,15 +419,18 @@ private fun BrowserScreen(
 
     fun downloadCurrent() {
         val url = currentUrl
-        if (url.isBlank()) return
+        if (!isAllowedWebUrl(url)) return
         runCatching {
+            val rawName = Uri.parse(url).lastPathSegment.orEmpty()
+            val fileName = rawName.replace(Regex("[^A-Za-z0-9._-]"), "_")
+                .take(100).takeUnless { it.isBlank() || it == "." || it == ".." } ?: "lite-download"
             val request = DownloadManager.Request(Uri.parse(url))
                 .setTitle(pageTitle)
                 .setDescription("Downloading with LITE Browser")
                 .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
                 .setDestinationInExternalPublicDir(
                     Environment.DIRECTORY_DOWNLOADS,
-                    Uri.parse(url).lastPathSegment?.take(100) ?: "lite-download"
+                    fileName
                 )
             (context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager).enqueue(request)
             refreshDownloads()
@@ -446,12 +475,16 @@ private fun BrowserScreen(
                             keyboardActions = KeyboardActions(onGo = {
                                 navigate(address)
                                 addressExpanded = false
+                                keyboard?.hide()
+                                focusManager.clearFocus()
                             })
                         )
                         FilledIconButton(
                             onClick = {
                                 navigate(address)
                                 addressExpanded = false
+                                keyboard?.hide()
+                                focusManager.clearFocus()
                             },
                             enabled = address.isNotBlank(),
                             modifier = Modifier.size(38.dp)
@@ -599,30 +632,39 @@ private fun BrowserScreen(
                     }
                     val scrollState = rememberScrollState()
                     val horizontalState = rememberScrollState()
+                    val zoomState = rememberTransformableState { zoomChange, _, _ ->
+                        pageZoom = (pageZoom * zoomChange).coerceIn(0.5f, 3f)
+                    }
+                    val currentZoom by rememberUpdatedState(pageZoom)
                     if (renderedPage != null) {
-                        val imageHeight = renderedPage!!.height.dp
+                        val imageHeight = renderedPage!!.height.dp * pageZoom
+                        val imageWidth = viewportWidth.dp * pageZoom
                         Column(
                             Modifier
                                 .fillMaxSize()
+                                .transformable(zoomState)
                                 .horizontalScroll(horizontalState)
                                 .verticalScroll(scrollState)
-                                .pointerInput(pageHtml, viewportWidth, desktopMode) {
-                                    detectTapGestures { offset ->
-                                        val cssScale = density.density.coerceAtLeast(1f)
-                                        val (changedHtml, destination) = dispatchTap(
-                                            (offset.x + horizontalState.value) / cssScale,
-                                            (offset.y + scrollState.value) / cssScale,
-                                            themedPageHtml,
-                                            viewportWidth
-                                        )
-                                        if (changedHtml != pageHtml) pageHtml = changedHtml
-                                        if (destination.isNotBlank()) {
-                                            val resolved = runCatching {
-                                                URL(URL(currentUrl), destination).toString()
-                                            }.getOrDefault(destination)
-                                            navigate(resolved)
+                                .pointerInput(pageHtml, viewportWidth, desktopMode, currentUrl) {
+                                    detectTapGestures(
+                                        onDoubleTap = { pageZoom = 1f },
+                                        onTap = { offset ->
+                                            val cssScale = density.density.coerceAtLeast(1f) * currentZoom
+                                            val (changedHtml, destination) = dispatchTap(
+                                                (offset.x + horizontalState.value) / cssScale,
+                                                (offset.y + scrollState.value) / cssScale,
+                                                themedPageHtml,
+                                                viewportWidth
+                                            )
+                                            if (changedHtml != pageHtml) pageHtml = changedHtml
+                                            if (destination.isNotBlank()) {
+                                                val resolved = runCatching {
+                                                    URL(URL(currentUrl), destination).toString()
+                                                }.getOrDefault(destination)
+                                                navigate(resolved)
+                                            }
                                         }
-                                    }
+                                    )
                                 }
                         ) {
                             Image(
@@ -630,7 +672,7 @@ private fun BrowserScreen(
                                 contentDescription = "Rendered webpage",
                                 contentScale = ContentScale.FillBounds,
                                 modifier = Modifier
-                                    .width(viewportWidth.dp)
+                                    .width(imageWidth)
                                     .height(imageHeight)
                             )
                         }
@@ -928,31 +970,82 @@ private fun applyBrowserPageTheme(html: String, darkMode: Boolean): String {
     }
 }
 
-private suspend fun fetchTextResource(rawUrl: String, limit: Int): String = withContext(Dispatchers.IO) {
-    val connection = (URL(rawUrl).openConnection() as HttpURLConnection).apply {
-        connectTimeout = 10000
-        readTimeout = 15000
-        instanceFollowRedirects = true
-        setRequestProperty("User-Agent", "LITE-Browser/0.1.0")
-        setRequestProperty("Accept", "text/html,application/xhtml+xml,text/css,*/*")
-    }
-    try {
-        connection.inputStream.bufferedReader(Charsets.UTF_8).use { reader ->
-            val out = StringBuilder()
-            val buffer = CharArray(8192)
-            var total = 0
-            while (true) {
-                val n = reader.read(buffer)
-                if (n < 0) break
-                total += n
-                if (total > limit) break
-                out.append(buffer, 0, n)
+private fun isAllowedWebUrl(rawUrl: String): Boolean {
+    return runCatching {
+        val uri = java.net.URI(rawUrl).normalize()
+        val scheme = uri.scheme?.lowercase()
+        scheme in setOf("http", "https") &&
+            !uri.host.isNullOrBlank() &&
+            uri.rawUserInfo == null &&
+            uri.host.length <= 253 &&
+            (uri.port == -1 || uri.port in 1..65535)
+    }.getOrDefault(false)
+}
+
+private suspend fun fetchResourceBytes(rawUrl: String, limit: Int, acceptedTypes: Set<String>): Pair<ByteArray, String> = withContext(Dispatchers.IO) {
+    var current = URL(rawUrl)
+    var redirects = 0
+    while (true) {
+        if (!isAllowedWebUrl(current.toString())) throw java.io.IOException("Unsupported resource URL")
+        val connection = (current.openConnection() as? HttpURLConnection)
+            ?: throw java.io.IOException("Unsupported connection type")
+        connection.connectTimeout = 8000
+        connection.readTimeout = 12000
+        connection.instanceFollowRedirects = false
+        connection.useCaches = false
+        connection.setRequestProperty("User-Agent", "LITE-Browser/0.1.0")
+        connection.setRequestProperty("Accept", acceptedTypes.joinToString(","))
+        try {
+            val status = connection.responseCode
+            if (status in 300..399) {
+                val location = connection.getHeaderField("Location")
+                    ?: throw java.io.IOException("Redirect without destination")
+                if (++redirects > 5) throw java.io.IOException("Too many redirects")
+                val next = URL(current, location)
+                if (!isAllowedWebUrl(next.toString())) throw java.io.IOException("Blocked redirect destination")
+                if (current.protocol.equals("https", true) && next.protocol.equals("http", true)) {
+                    throw java.io.IOException("Blocked HTTPS downgrade")
+                }
+                current = next
+                continue
             }
-            out.toString()
+            if (status !in 200..299) throw java.io.IOException("HTTP $status")
+            val contentType = connection.contentType?.substringBefore(';')?.trim()?.lowercase().orEmpty()
+            if (acceptedTypes.isNotEmpty() && contentType.isNotEmpty() && acceptedTypes.none { contentType == it || (it.endsWith("/*") && contentType.startsWith(it.removeSuffix("*"))) }) {
+                throw java.io.IOException("Unexpected content type")
+            }
+            val declaredLength = connection.getHeaderField("Content-Length")?.toLongOrNull() ?: -1L
+            if (declaredLength > limit) throw java.io.IOException("Resource exceeds size limit")
+            val output = java.io.ByteArrayOutputStream(minOf(limit, declaredLength.coerceAtLeast(0).toInt().coerceAtLeast(8192)))
+            connection.inputStream.use { input ->
+                val buffer = ByteArray(8192)
+                var total = 0
+                while (true) {
+                    coroutineContext.ensureActive()
+                    val count = input.read(buffer)
+                    if (count < 0) break
+                    if (count == 0) continue
+                    total += count
+                    if (total > limit) throw java.io.IOException("Resource exceeds size limit")
+                    output.write(buffer, 0, count)
+                }
+            }
+            return@withContext output.toByteArray() to contentType
+        } finally {
+            connection.disconnect()
         }
-    } finally {
-        connection.disconnect()
     }
+    @Suppress("UNREACHABLE_CODE")
+    throw java.io.IOException("Unable to load resource")
+}
+
+private suspend fun fetchTextResource(rawUrl: String, limit: Int): String {
+    val (bytes, _) = fetchResourceBytes(
+        rawUrl,
+        limit,
+        setOf("text/html", "application/xhtml+xml", "text/css", "text/plain", "application/xml", "text/xml")
+    )
+    return bytes.toString(Charsets.UTF_8)
 }
 
 private suspend fun inlineExternalStylesheets(html: String, baseUrl: String): String {
@@ -960,12 +1053,17 @@ private suspend fun inlineExternalStylesheets(html: String, baseUrl: String): St
         .findAll(html).toList().take(12)
     if (links.isEmpty()) return html
     var result = html
+    var totalCssBytes = 0
     for (match in links) {
         val href = Regex("(?is)\\bhref\\s*=\\s*(['\"])(.*?)\\1")
             .find(match.value)?.groupValues?.get(2) ?: continue
+        val resourceUrl = runCatching { URL(URL(baseUrl), href).toString() }.getOrNull() ?: continue
+        if (!isAllowedWebUrl(resourceUrl)) continue
         val css = runCatching {
-            fetchTextResource(URL(URL(baseUrl), href).toString(), 512 * 1024)
+            fetchTextResource(resourceUrl, 256 * 1024)
         }.getOrNull() ?: continue
+        totalCssBytes += css.length
+        if (totalCssBytes > 1024 * 1024) break
         val safeCss = css.replace("</style", "<\\/style", ignoreCase = true)
         result = result.replaceFirst(match.value, "<style>\n$safeCss\n</style>")
     }
@@ -979,40 +1077,22 @@ private suspend fun loadPageImages(html: String, baseUrl: String): List<Bitmap?>
     return urls.map { raw ->
         runCatching {
             if (decodedPixelBudget <= 0L) return@runCatching null
-            val url = URL(URL(baseUrl), raw)
-            withContext(Dispatchers.IO) {
-                val connection = url.openConnection().apply {
-                    connectTimeout = 6000
-                    readTimeout = 8000
-                    setRequestProperty("User-Agent", "LITE-Browser/0.1.0")
-                }
-                connection.getInputStream().use { input ->
-                    val out = java.io.ByteArrayOutputStream()
-                    val buffer = ByteArray(8192)
-                    var total = 0
-                    while (true) {
-                        val n = input.read(buffer)
-                        if (n < 0) break
-                        if (n == 0) continue
-                        total += n
-                        if (total > 5 * 1024 * 1024) throw java.io.IOException("Image exceeds memory limit")
-                        out.write(buffer, 0, n)
-                    }
-                    val bytes = out.toByteArray()
-                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-                    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@use null
-                    val budget = decodedPixelBudget.coerceAtMost(1_500_000L)
-                    var sample = 1
-                    while ((bounds.outWidth.toLong() / sample) * (bounds.outHeight.toLong() / sample) > budget) {
-                        sample *= 2
-                    }
-                    val options = BitmapFactory.Options().apply { inSampleSize = sample }
-                    val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
-                    if (bitmap != null) decodedPixelBudget -= bitmap.width.toLong() * bitmap.height.toLong()
-                    bitmap
-                }
-            }
+            val url = URL(URL(baseUrl), raw).toString()
+            if (!isAllowedWebUrl(url)) return@runCatching null
+            val (bytes, contentType) = fetchResourceBytes(url, 4 * 1024 * 1024, setOf("image/*"))
+            if (!contentType.startsWith("image/")) return@runCatching null
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0 || bounds.outWidth > 16384 || bounds.outHeight > 16384) return@runCatching null
+            val sourcePixels = bounds.outWidth.toLong() * bounds.outHeight.toLong()
+            if (sourcePixels > 100_000_000L) return@runCatching null
+            val budget = decodedPixelBudget.coerceAtMost(1_000_000L)
+            var sample = 1
+            while ((bounds.outWidth.toLong() / sample) * (bounds.outHeight.toLong() / sample) > budget) sample *= 2
+            val options = BitmapFactory.Options().apply { inSampleSize = sample }
+            val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
+            if (bitmap != null) decodedPixelBudget -= bitmap.width.toLong() * bitmap.height.toLong()
+            bitmap
         }.getOrNull()
     }
 }

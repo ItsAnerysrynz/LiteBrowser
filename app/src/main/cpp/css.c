@@ -472,7 +472,27 @@ static void declaration(Node *n, char *k, char *v) {
             parse_gradient(n, v);
         else if (cieq(k, "background"))
             n->background = parse_color(v, n->background);
-    } else if (cieq(k, "border-color"))
+    } else if (cieq(k, "outline")) {
+        if (cieq(v, "none") || cieq(v, "0")) {
+            n->outline_width = 0;
+        } else {
+            char copy[160];
+            snprintf(copy, sizeof(copy), "%s", v);
+            char *save = NULL;
+            for (char *part = strtok_r(copy, " \t", &save); part; part = strtok_r(NULL, " \t", &save)) {
+                if (strstr(part, "px") || isdigit((unsigned char)part[0]))
+                    n->outline_width = parse_length(part, n->outline_width);
+                else if (part[0] == '#' || !strncasecmp(part, "rgb", 3) || isalpha((unsigned char)part[0]))
+                    n->outline_color = parse_color(part, n->outline_color ? n->outline_color : 0xff000000u);
+            }
+        }
+    } else if (cieq(k, "outline-width"))
+        n->outline_width = parse_length(v, n->outline_width);
+    else if (cieq(k, "outline-color"))
+        n->outline_color = parse_color(v, n->outline_color ? n->outline_color : 0xff000000u);
+    else if (cieq(k, "outline-offset"))
+        n->outline_offset = parse_length(v, n->outline_offset);
+    else if (cieq(k, "border-color"))
         n->border_color = parse_color(v, n->border_color);
     else if (cieq(k, "border") || cieq(k, "border-width") || cieq(k, "border-top-width") ||
              cieq(k, "border-right-width") || cieq(k, "border-bottom-width") ||
@@ -1032,47 +1052,93 @@ static char *resolve_var_value(Node *n, const char *v) {
     return work;
 }
 
+static int next_declaration(const char **cursor, char **segment) {
+    const char *start = *cursor;
+    const char *p = start;
+    int paren = 0, bracket = 0;
+    char quote = 0;
+    while (*p) {
+        if (quote) {
+            if (*p == '\\' && p[1]) p++;
+            else if (*p == quote) quote = 0;
+        } else if (*p == '\'' || *p == '"') quote = *p;
+        else if (*p == '(') paren++;
+        else if (*p == ')' && paren) paren--;
+        else if (*p == '[') bracket++;
+        else if (*p == ']' && bracket) bracket--;
+        else if (*p == ';' && !paren && !bracket) break;
+        p++;
+    }
+    if (p == start && !*p) return 0;
+    *segment = dup_trim(start, (size_t)(p - start));
+    *cursor = *p ? p + 1 : p;
+    return *segment != NULL;
+}
+
 static void apply_declarations(Node *n, const char *src) {
-    char *buf = strdup(src ? src : "");
-    if (!buf)
-        return;
-    /* CSS custom properties are collected first so declaration order is irrelevant. */
-    char *passbuf = strdup(buf), *save = NULL;
-    if (passbuf) {
-        for (char *d = strtok_r(passbuf, ";", &save); d; d = strtok_r(NULL, ";", &save)) {
-            char *colon = strchr(d, ':');
-            if (!colon)
-                continue;
+    if (!n || !src) return;
+    size_t source_len = strlen(src);
+    char *clean = calloc(source_len + 1, 1);
+    if (!clean) return;
+    size_t out = 0;
+    char quote = 0;
+    for (size_t i = 0; i < source_len; i++) {
+        if (quote) {
+            clean[out++] = src[i];
+            if (src[i] == '\\' && i + 1 < source_len) clean[out++] = src[++i];
+            else if (src[i] == quote) quote = 0;
+        } else if (src[i] == '\'' || src[i] == '"') {
+            quote = src[i]; clean[out++] = src[i];
+        } else if (src[i] == '/' && i + 1 < source_len && src[i + 1] == '*') {
+            i += 2;
+            while (i + 1 < source_len && !(src[i] == '*' && src[i + 1] == '/')) i++;
+            if (i + 1 < source_len) i++;
+        } else clean[out++] = src[i];
+    }
+    const char *cursor = clean;
+    char *segment = NULL;
+    while (next_declaration(&cursor, &segment)) {
+        char quote = 0;
+        int paren = 0;
+        char *colon = NULL;
+        for (char *p = segment; *p; p++) {
+            if (quote) {
+                if (*p == '\\' && p[1]) p++;
+                else if (*p == quote) quote = 0;
+            } else if (*p == '\'' || *p == '"') quote = *p;
+            else if (*p == '(') paren++;
+            else if (*p == ')' && paren) paren--;
+            else if (*p == ':' && !paren) { colon = p; break; }
+        }
+        if (colon) {
             *colon++ = 0;
-            char *key = trim(d);
-            if (key[0] == '-' && key[1] == '-')
-                declaration(n, key, trim(colon));
+            char *key = trim(segment);
+            char *value = trim(colon);
+            if (key[0] == '-' && key[1] == '-') {
+                declaration(n, key, value);
+            } else {
+                char *important = NULL;
+                for (char *p = value; *p; p++) {
+                    if (*p == '!' && !strncasecmp(p, "!important", 10)) {
+                        important = p;
+                        break;
+                    }
+                }
+                int is_important = important != NULL;
+                if (is_important) *important = 0;
+                if (is_important == important_pass) {
+                    char *resolved = resolve_var_value(n, trim(value));
+                    if (resolved) {
+                        declaration(n, key, resolved);
+                        free(resolved);
+                    }
+                }
+            }
         }
-        free(passbuf);
+        free(segment);
+        segment = NULL;
     }
-    save = NULL;
-    for (char *d = strtok_r(buf, ";", &save); d; d = strtok_r(NULL, ";", &save)) {
-        char *colon = strchr(d, ':');
-        if (!colon)
-            continue;
-        *colon++ = 0;
-        char *key = trim(d);
-        if (key[0] == '-' && key[1] == '-')
-            continue;
-        char *value = trim(colon);
-        char *imp = strstr(value, "!important");
-        int is_important = imp != NULL;
-        if (is_important) {
-            *imp = 0;
-            value = trim(value);
-        }
-        if (is_important != important_pass)
-            continue;
-        char *resolved = resolve_var_value(n, value);
-        declaration(n, key, resolved ? resolved : value);
-        free(resolved);
-    }
-    free(buf);
+    free(clean);
 }
 static int class_has(const char *classes, const char *name) {
     if (!classes || !name)
@@ -1210,7 +1276,16 @@ static int simple_match(Node *n, const char *s, size_t len, int *spec) {
                 ok = 0;
             } else {
                 *spec += 10;
-                if (!strcmp(name, "first-child"))
+                if (!strcmp(name, "focus-visible")) {
+                    const char *focused = dom_get_attribute(n, "data-lite-focus-visible");
+                    ok = focused && (!strcmp(focused, "true") || !strcmp(focused, "1"));
+                } else if (!strcmp(name, "focus")) {
+                    const char *focused = dom_get_attribute(n, "data-lite-focused");
+                    ok = focused && (!strcmp(focused, "true") || !strcmp(focused, "1"));
+                } else if (!strcmp(name, "hover") || !strcmp(name, "active") || !strcmp(name, "visited") || !strcmp(name, "link")) {
+                    const char *state = dom_get_attribute(n, !strcmp(name, "hover") ? "data-lite-hover" : !strcmp(name, "active") ? "data-lite-active" : !strcmp(name, "visited") ? "data-lite-visited" : "href");
+                    ok = state && (!strcmp(name, "link") || !strcmp(state, "true") || !strcmp(state, "1"));
+                } else if (!strcmp(name, "first-child"))
                     ok = idx == 1;
                 else if (!strcmp(name, "last-child"))
                     ok = idx > 0 && idx == total;
@@ -1220,12 +1295,17 @@ static int simple_match(Node *n, const char *s, size_t len, int *spec) {
                     ok = n->parent && cieq(n->parent->tag, "document");
                 else if (!strcmp(name, "nth-child") && arg) {
                     char *a = trim(arg);
-                    if (!strcmp(a, "odd"))
-                        ok = idx % 2 == 1;
-                    else if (!strcmp(a, "even"))
-                        ok = idx > 0 && idx % 2 == 0;
-                    else
-                        ok = idx == atoi(a);
+                    if (!strcasecmp(a, "odd")) ok = idx > 0 && idx % 2 == 1;
+                    else if (!strcasecmp(a, "even")) ok = idx > 0 && idx % 2 == 0;
+                    else {
+                        char *an = strchr(a, 'n');
+                        if (an) {
+                            int coefficient = an == a || (an == a + 1 && *a == '+') ? 1 :
+                                              an == a + 1 && *a == '-' ? -1 : atoi(a);
+                            int offset = atoi(an + 1), delta = idx - offset;
+                            ok = coefficient != 0 && delta % coefficient == 0 && delta / coefficient >= 0;
+                        } else ok = idx == atoi(a);
+                    }
                 } else if (!strcmp(name, "empty")) {
                     ok = n->first == NULL && (!n->text || n->text[0] == 0);
                 } else if (!strcmp(name, "checked")) {
@@ -1417,7 +1497,7 @@ static void free_pseudo_rules(void) {
         pseudo_rules = n;
     }
 }
-static char *pseudo_content(const char *decl) {
+static char *pseudo_content(const char *decl, Node *node) {
     const char *p = strstr(decl, "content");
     if (!p)
         return NULL;
@@ -1427,6 +1507,19 @@ static char *pseudo_content(const char *decl) {
     p++;
     while (isspace((unsigned char)*p))
         p++;
+    if (!strncmp(p, "attr(", 5)) {
+        p += 5;
+        const char *e = strchr(p, ')');
+        if (!e)
+            return NULL;
+        char *name = dup_trim(p, (size_t)(e - p));
+        if (!name)
+            return NULL;
+        const char *value = dom_get_attribute(node, trim(name));
+        char *result = value ? strdup(value) : strdup("");
+        free(name);
+        return result;
+    }
     if (*p != '\'' && *p != '"')
         return NULL;
     char q = *p++;
@@ -1441,7 +1534,7 @@ static void apply_pseudo_nodes(Node *n) {
     for (PseudoRule *r = pseudo_rules; r; r = r->next) {
         int spec = 0;
         if (selector_match(n, r->selector, &spec)) {
-            char *content = pseudo_content(r->declarations);
+            char *content = pseudo_content(r->declarations, n);
             if (content) {
                 Node *t = (Node *)calloc(1, sizeof(Node));
                 if (!t) {
@@ -1567,82 +1660,142 @@ static int media_matches(const char *condition) {
     return matched;
 }
 
+static const char *css_find_open_brace(const char *p) {
+    char quote = 0;
+    int paren = 0, bracket = 0;
+    while (*p) {
+        if (quote) {
+            if (*p == '\\' && p[1]) p++;
+            else if (*p == quote) quote = 0;
+        } else if (*p == '\'' || *p == '"') quote = *p;
+        else if (p[0] == '/' && p[1] == '*') {
+            const char *e = strstr(p + 2, "*/");
+            if (!e) return NULL;
+            p = e + 1;
+        } else if (*p == '(') paren++;
+        else if (*p == ')' && paren) paren--;
+        else if (*p == '[') bracket++;
+        else if (*p == ']' && bracket) bracket--;
+        else if (*p == '{' && !paren && !bracket) return p;
+        p++;
+    }
+    return NULL;
+}
+
+static const char *css_find_close_brace(const char *p) {
+    int depth = 1;
+    char quote = 0;
+    while (*p && depth) {
+        if (quote) {
+            if (*p == '\\' && p[1]) p++;
+            else if (*p == quote) quote = 0;
+        } else if (*p == '\'' || *p == '"') quote = *p;
+        else if (p[0] == '/' && p[1] == '*') {
+            const char *e = strstr(p + 2, "*/");
+            if (!e) return NULL;
+            p = e + 1;
+        } else if (*p == '{') depth++;
+        else if (*p == '}') depth--;
+        if (depth) p++;
+    }
+    return depth == 0 ? p : NULL;
+}
+
+static int supports_condition(const char *condition) {
+    char *copy = strdup(condition ? condition : "");
+    if (!copy) return 0;
+    char *c = trim(copy);
+    int result = 0;
+    if (!strncasecmp(c, "not ", 4)) result = !supports_condition(c + 4);
+    else if (!strncasecmp(c, "selector(", 9)) {
+        const char *end = strrchr(c, ')');
+        result = end && end > c + 9 && (strstr(c, ":") || strchr(c, '.') || strchr(c, '#'));
+    } else {
+        char *open = strchr(c, '('), *colon = open ? strchr(open, ':') : NULL;
+        if (open && colon) {
+            *colon = 0;
+            char *property = trim(open + 1);
+            result = cieq(property, "display") || cieq(property, "color") ||
+                     cieq(property, "background") || cieq(property, "background-color") ||
+                     cieq(property, "width") || cieq(property, "height") ||
+                     cieq(property, "position") || cieq(property, "flex") ||
+                     cieq(property, "grid") || cieq(property, "font-family") ||
+                     cieq(property, "transform") || cieq(property, "gap");
+        }
+    }
+    free(copy);
+    return result;
+}
+
+static void add_selector_list(const char *selectors, const char *decl) {
+    const char *start = selectors;
+    char quote = 0;
+    int paren = 0, bracket = 0;
+    for (const char *p = selectors;; p++) {
+        char c = *p;
+        if (quote) {
+            if (c == '\\' && p[1]) p++;
+            else if (c == quote) quote = 0;
+        } else if (c == '\'' || c == '"') quote = c;
+        else if (c == '(') paren++;
+        else if (c == ')' && paren) paren--;
+        else if (c == '[') bracket++;
+        else if (c == ']' && bracket) bracket--;
+        if ((!c || (c == ',' && !paren && !bracket)) && !quote) {
+            char *selector = dup_trim(start, (size_t)(p - start));
+            if (selector && *selector) {
+                char *before = strstr(selector, "::before"), *after = strstr(selector, "::after");
+                if (!before && !after) {
+                    before = strstr(selector, ":before");
+                    after = strstr(selector, ":after");
+                }
+                if (before || after) {
+                    char *mark = before ? before : after;
+                    *mark = 0;
+                    add_pseudo_rule(trim(selector), decl, after != NULL);
+                } else add_rule(selector, decl);
+            }
+            free(selector);
+            if (!c) break;
+            start = p + 1;
+        }
+    }
+}
+
 static void parse_stylesheet(const char *css) {
-    if (!css)
-        return;
+    if (!css) return;
     const char *p = css;
     while (*p) {
-        while (isspace((unsigned char)*p))
-            p++;
-        if (!*p)
-            break;
-        if (!strncmp(p, "/*", 2)) {
+        while (isspace((unsigned char)*p)) p++;
+        if (!*p) break;
+        if (p[0] == '/' && p[1] == '*') {
             const char *e = strstr(p + 2, "*/");
-            p = e ? e + 2 : p + strlen(p);
+            if (!e) break;
+            p = e + 2;
             continue;
         }
-        if (!strncmp(p, "@font-face", 10) || !strncmp(p, "@keyframes", 10) ||
-            !strncmp(p, "@-webkit-keyframes", 18)) {
-            const char *o = strchr(p, '{');
-            if (!o)
-                break;
-            int depth = 1;
-            const char *e = o + 1;
-            while (*e && depth) {
-                if (*e == '{')
-                    depth++;
-                else if (*e == '}')
-                    depth--;
-                e++;
-            }
-            p = e;
-            continue;
-        }
-        if (!strncmp(p, "@media", 6)) {
-            const char *o = strchr(p, '{');
-            if (!o)
-                break;
-            int depth = 1;
-            const char *e = o + 1;
-            while (*e && depth) {
-                if (*e == '{')
-                    depth++;
-                else if (*e == '}')
-                    depth--;
-                e++;
-            }
-            char *cond = dup_trim(p + 6, (size_t)(o - (p + 6)));
-            if (media_matches(cond)) {
-                char *inner = dup_trim(o + 1, (size_t)((e - 1) - (o + 1)));
-                parse_stylesheet(inner);
-                free(inner);
-            }
-            free(cond);
-            p = e;
-            continue;
-        }
-        const char *o = strchr(p, '{');
-        if (!o)
-            break;
-        const char *c = strchr(o + 1, '}');
-        if (!c)
-            break;
-        char *sels = dup_trim(p, (size_t)(o - p));
-        char *decl = dup_trim(o + 1, (size_t)(c - o - 1));
-        char *save = NULL;
-        for (char *s = strtok_r(sels, ",", &save); s; s = strtok_r(NULL, ",", &save)) {
-            s = trim(s);
-            char *before = strstr(s, "::before"), *after = strstr(s, "::after");
-            if (before || after) {
-                char *mark = before ? before : after;
-                *mark = 0;
-                add_pseudo_rule(trim(s), decl, after != NULL);
-            } else
-                add_rule(s, decl);
-        }
-        free(sels);
-        free(decl);
-        p = c + 1;
+        const char *open = css_find_open_brace(p);
+        if (!open) break;
+        const char *close = css_find_close_brace(open + 1);
+        if (!close) break;
+        char *prelude = dup_trim(p, (size_t)(open - p));
+        if (!prelude) break;
+        char *body = dup_trim(open + 1, (size_t)(close - open - 1));
+        if (!body) { free(prelude); break; }
+        if (!strncasecmp(prelude, "@media", 6)) {
+            if (media_matches(prelude + 6)) parse_stylesheet(body);
+        } else if (!strncasecmp(prelude, "@supports", 9)) {
+            if (supports_condition(prelude + 9)) parse_stylesheet(body);
+        } else if (!strncasecmp(prelude, "@font-face", 10) ||
+                   !strncasecmp(prelude, "@keyframes", 10) ||
+                   !strncasecmp(prelude, "@-webkit-keyframes", 18) ||
+                   !strncasecmp(prelude, "@container", 10) ||
+                   !strncasecmp(prelude, "@layer", 6)) {
+            if (!strncasecmp(prelude, "@layer", 6)) parse_stylesheet(body);
+        } else if (prelude[0] != '@') add_selector_list(prelude, body);
+        free(prelude);
+        free(body);
+        p = close + 1;
     }
 }
 static void collect_styles(Node *n) {
@@ -1762,6 +1915,41 @@ static void apply_rules(Node *n) {
         apply_rules(c);
     }
 }
+static void reset_computed_style(Node *n) {
+    if (!n) return;
+    n->display_none = 0; n->display = LITE_DISPLAY_INLINE;
+    n->float_mode = LITE_FLOAT_NONE; n->position = LITE_POSITION_STATIC;
+    n->flex_direction = n->flex_wrap = n->justify_content = n->align_items = 0;
+    n->align_self = n->align_content = n->flex_grow = n->order = 0;
+    n->flex_shrink = 1; n->flex_basis = -1;
+    n->gap = n->row_gap = n->column_gap = 0;
+    n->grid_cols = n->grid_rows = n->grid_column_start = n->grid_column_span = 0;
+    n->grid_row_start = n->grid_row_span = n->justify_items = 0;
+    n->grid_auto_flow = n->grid_auto_cols = n->grid_auto_rows = 0;
+    memset(n->grid_tracks, 0, sizeof(n->grid_tracks)); memset(n->grid_fr, 0, sizeof(n->grid_fr));
+    memset(n->grid_row_tracks, 0, sizeof(n->grid_row_tracks)); memset(n->grid_row_fr, 0, sizeof(n->grid_row_fr));
+    n->width_percent = n->min_width_percent = n->max_width_percent = n->box_sizing = 0;
+    n->width = n->height = n->min_width = n->max_width = 0;
+    n->min_height = n->max_height = n->overflow = 0;
+    n->color = 0xff202124u; n->background = n->border_color = 0;
+    n->gradient_start = n->gradient_end = 0; n->has_gradient = n->gradient_angle = 0;
+    n->translate_x = n->translate_y = 0; n->scale_x = n->scale_y = 100;
+    n->font_size = 16; n->font_weight = 400; n->text_align = 0;
+    n->margin = n->margin_top = n->margin_right = n->margin_bottom = n->margin_left = 0;
+    n->padding = n->padding_top = n->padding_right = n->padding_bottom = n->padding_left = 0;
+    n->border_width = n->border_radius = n->outline_width = n->outline_offset = 0;
+    n->opacity = 100; n->outline_color = 0xff000000u;
+    n->shadow_x = n->shadow_y = n->shadow_blur = 0; n->shadow_color = 0x66000000u;
+    n->offset_top = n->offset_right = n->offset_bottom = n->offset_left = 0;
+    n->has_top = n->has_right = n->has_bottom = n->has_left = 0;
+    n->line_height = n->letter_spacing = n->z_index = n->text_transform = n->font_italic = n->white_space = 0;
+    n->visibility = 1;
+    free(n->font_family); n->font_family = NULL;
+    free(n->font_variation); n->font_variation = NULL;
+    free(n->custom_properties); n->custom_properties = NULL;
+    for (Node *c = n->first; c; c = c->next) reset_computed_style(c);
+}
+
 void css_apply(Node *root, int viewport_width) {
     if (!root)
         return;
@@ -1775,6 +1963,7 @@ void css_apply(Node *root, int viewport_width) {
     }
     rule_order = 0;
     free_pseudo_rules();
+    reset_computed_style(root);
     active_viewport_width = viewport_width > 0 ? viewport_width : 360;
     collect_styles(root);
     apply_rules(root);
