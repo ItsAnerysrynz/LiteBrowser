@@ -915,10 +915,14 @@ private fun applyBrowserPageTheme(html: String, darkMode: Boolean): String {
         a { color: #8ab4f8 !important; }
         input, textarea, select, button { background-color: #242424 !important; color: #eeeeee !important; border-color: #666666 !important; }
         </style>"""
+    val headEnd = Regex("(?i)</head\\s*>")
     val match = headEnd.find(html)
 
     return if (match != null) {
-        html.replaceRange(match.range, style + match.value)
+        html.substring(0, match.range.first) +
+        style +
+		match.value +
+		html.substring(match.range.last + 1)
     } else {
         style + html
     }
