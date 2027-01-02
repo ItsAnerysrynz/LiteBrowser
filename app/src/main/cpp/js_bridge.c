@@ -192,7 +192,7 @@ static JSClassDef node_class={"LiteNode",NULL,NULL,NULL,NULL};
 static JSClassDef event_class={"LiteEvent",NULL,NULL,NULL,NULL};
 int lite_js_bind_dom(void *opaque_ctx,Node*root){
     JSContext*ctx=opaque_ctx;if(!ctx||!root)return 0;document_root=root;JSRuntime*rt=JS_GetRuntime(ctx);
-    JS_NewClassID(&node_class_id);JS_NewClass(rt,node_class_id,&node_class);JS_NewClassID(&event_class_id);JS_NewClass(rt,event_class_id,&event_class);
+    JS_NewClassID(rt,&node_class_id);JS_NewClass(rt,node_class_id,&node_class);JS_NewClassID(rt,&event_class_id);JS_NewClass(rt,event_class_id,&event_class);
     JSValue proto=JS_NewObject(ctx);
 #define METHOD(name,fn,argc) JS_SetPropertyStr(ctx,proto,name,JS_NewCFunction(ctx,fn,name,argc))
     METHOD("appendChild",node_append,1);METHOD("removeChild",node_remove,1);METHOD("insertBefore",node_insert,2);
