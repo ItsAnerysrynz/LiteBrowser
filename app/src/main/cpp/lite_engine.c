@@ -316,3 +316,43 @@ JNIEXPORT jint JNICALL Java_id_litebrowser_MainActivity_nativeMeasureHeight(JNIE
         (*env)->ReleaseStringUTFChars(env, input, s);
     return height;
 }
+
+
+static Node *find_link_at(Node *node, int x, int y) {
+    if (!node || node->display_none || node->display == LITE_DISPLAY_NONE ||
+        x < node->x || y < node->y || x >= node->x + node->w || y >= node->y + node->h)
+        return NULL;
+    Node *hit = NULL;
+    for (Node *child = node->first; child; child = child->next) {
+        Node *candidate = find_link_at(child, x, y);
+        if (candidate)
+            hit = candidate;
+    }
+    if (hit)
+        return hit;
+    if (node->tag && strcmp(node->tag, "a") == 0 && dom_get_attribute(node, "href"))
+        return node;
+    return NULL;
+}
+
+JNIEXPORT jstring JNICALL Java_id_litebrowser_MainActivity_nativeFindLinkAt(
+    JNIEnv *env, jobject thiz, jstring input, jint width, jfloat x, jfloat y) {
+    (void)thiz;
+    if (!input || width < 1 || width > 4096 || (*env)->GetStringUTFLength(env, input) > 8 * 1024 * 1024)
+        return (*env)->NewStringUTF(env, "");
+    sync_color_scheme(env, thiz);
+    const char *markup = (*env)->GetStringUTFChars(env, input, NULL);
+    if (!markup)
+        return (*env)->NewStringUTF(env, "");
+    Node *root = dom_parse(markup);
+    (*env)->ReleaseStringUTFChars(env, input, markup);
+    if (!root)
+        return (*env)->NewStringUTF(env, "");
+    css_apply(root, width);
+    layout_tree(root, width);
+    Node *link = find_link_at(root, (int)x, (int)y);
+    const char *href = link ? dom_get_attribute(link, "href") : NULL;
+    jstring result = (*env)->NewStringUTF(env, href ? href : "");
+    dom_free(root);
+    return result;
+}

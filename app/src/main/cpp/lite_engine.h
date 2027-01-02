@@ -98,6 +98,7 @@ const char *dom_get_attribute(const Node *node, const char *name);
 int dom_set_attribute(Node *node, const char *name, const char *value);
 int dom_remove_attribute(Node *node, const char *name);
 char *dom_text_content(const Node *node);
+char *dom_serialize(const Node *node);
 int dom_set_text_content(Node *node, const char *text);
 int dom_add_event_listener(Node *node, const char *type, LiteEventCallback callback, void *userdata,
                            int capture, int once);

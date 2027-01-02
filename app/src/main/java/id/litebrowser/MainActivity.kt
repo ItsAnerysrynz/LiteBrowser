@@ -8,12 +8,6 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Bundle
 import android.os.Environment
-import android.view.ViewGroup
-import android.webkit.JavascriptInterface
-import android.webkit.WebResourceRequest
-import android.webkit.WebSettings
-import android.webkit.WebView
-import android.webkit.WebViewClient
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.Image
@@ -46,13 +40,10 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
 import org.xmlpull.v1.XmlPullParser
 import java.net.HttpURLConnection
 import java.net.URL
-import kotlin.coroutines.resume
 
 private data class TabState(
     val id: Int,
@@ -83,24 +74,35 @@ class MainActivity : ComponentActivity() {
     external fun nativeRender(html: String, width: Int, height: Int): Bitmap
     external fun nativeMeasureHeight(html: String, width: Int): Int
     external fun nativeHasJavaScript(): Boolean
-    external fun nativeEvaluateJavaScript(source: String): String
+    external fun nativeFindLinkAt(html: String, width: Int, x: Float, y: Float): String
     external fun nativeEvaluateJavaScriptForHtml(html: String, source: String): String
+    external fun nativeDispatchJavaScriptEventForHtml(html: String, source: String, width: Int, x: Float, y: Float, eventType: String): String
     external fun nativeCopyBitmapPixels(bitmap: Bitmap, output: IntArray): Int
 
-    private val pageRuntimeDelegate = lazy { PersistentPageRuntime(this) }
-    private val pageRuntime by pageRuntimeDelegate
-
-    /** A single WebView JS realm is retained for the active document. The visible page
-     * remains rendered by LITE's native C pipeline; WebView is an off-screen JS/DOM host.
-     */
     suspend fun executePageJavaScript(
         html: String,
         baseUrl: String,
         onDomChanged: (String) -> Unit,
         onNavigate: (String) -> Unit
-    ): String = pageRuntime.load(html, baseUrl, onDomChanged, onNavigate)
+    ): String {
+        if (nativeLoadError != null || !nativeHasJavaScript()) return html
+        val scripts = Regex("(?is)<script\\b(?![^>]*\\bsrc\\s*=)[^>]*>(.*?)</script\\s*>")
+            .findAll(html)
+            .map { it.groupValues[1] }
+            .filter { it.isNotBlank() }
+            .joinToString("\n")
+        if (scripts.isBlank()) return html
+        return nativeEvaluateJavaScriptForHtml(html, scripts).ifBlank { html }
+    }
 
-    fun dispatchPageTap(xCss: Float, yCss: Float) = pageRuntime.dispatchTap(xCss, yCss)
+    fun dispatchPageTap(html: String, width: Int, x: Float, y: Float): Pair<String, String> {
+        if (nativeLoadError != null || !nativeHasJavaScript()) return html to nativeFindLinkAt(html, width, x, y)
+        val scripts = Regex("(?is)<script\\b(?![^>]*\\bsrc\\s*=)[^>]*>(.*?)</script\\s*>")
+            .findAll(html).map { it.groupValues[1] }.filter { it.isNotBlank() }.joinToString("\n")
+        if (scripts.isBlank()) return html to nativeFindLinkAt(html, width, x, y)
+        val changed = nativeDispatchJavaScriptEventForHtml(html, scripts, width, x, y, "click").ifBlank { html }
+        return changed to nativeFindLinkAt(changed, width, x, y)
+    }
 
     companion object {
         private val nativeLoadError: String? = runCatching {
@@ -112,7 +114,6 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
-        if (pageRuntimeDelegate.isInitialized()) pageRuntime.destroy()
         super.onDestroy()
     }
 
@@ -145,7 +146,7 @@ class MainActivity : ComponentActivity() {
                     executeJavaScript = { html, url, changed, nav ->
                         executePageJavaScript(html, url, changed, nav)
                     },
-                    dispatchTap = ::dispatchPageTap,
+                    dispatchTap = { x, y, html, width -> dispatchPageTap(html, width, x, y) },
                     darkMode = darkMode,
                     accent = accent,
                     onDarkModeChange = {
@@ -159,178 +160,6 @@ class MainActivity : ComponentActivity() {
                 )
             }
         }
-    }
-}
-
-private class PersistentPageRuntime(private val activity: MainActivity) {
-    private var webView: WebView? = null
-    private var loadCallback: ((String) -> Unit)? = null
-    private var navigationCallback: ((String) -> Unit)? = null
-    private var pageFinishedCallback: (() -> Unit)? = null
-    private var generation = 0
-
-    private fun ensureView(): WebView {
-        webView?.let { return it }
-        return WebView(activity).also { view ->
-            view.settings.javaScriptEnabled = true
-            view.settings.domStorageEnabled = true
-            view.settings.allowFileAccess = false
-            view.settings.allowContentAccess = false
-            view.settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-            view.settings.javaScriptCanOpenWindowsAutomatically = false
-            view.settings.setSupportMultipleWindows(false)
-            view.addJavascriptInterface(object {
-                @JavascriptInterface
-                fun domChanged(markup: String) {
-                    activity.runOnUiThread { loadCallback?.invoke(markup) }
-                }
-
-                @JavascriptInterface
-                fun navigate(url: String) {
-                    activity.runOnUiThread { navigationCallback?.invoke(url) }
-                }
-            }, "LiteHost")
-            view.webViewClient = object : WebViewClient() {
-                override fun onPageFinished(v: WebView, url: String) {
-                    pageFinishedCallback?.invoke()
-                }
-
-                override fun shouldOverrideUrlLoading(
-                    v: WebView,
-                    request: WebResourceRequest
-                ): Boolean {
-                    val url = request.url.toString()
-                    if (request.isForMainFrame && (url.startsWith("http://") || url.startsWith("https://"))) {
-                        navigationCallback?.invoke(url)
-                        return true
-                    }
-                    return false
-                }
-            }
-            webView = view
-            // Keep the JS host alive without using it as the visible renderer.
-            val root = activity.window.decorView as? ViewGroup
-            if (root != null && view.parent == null) {
-                root.addView(
-                    view,
-                    ViewGroup.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.MATCH_PARENT
-                    )
-                )
-                view.translationX = -10000f
-                view.alpha = 0f
-                view.isClickable = false
-                view.isFocusable = false
-            }
-        }
-    }
-
-    suspend fun load(
-        html: String,
-        baseUrl: String,
-        changed: (String) -> Unit,
-        navigate: (String) -> Unit
-    ): String = withContext(Dispatchers.Main) {
-        withTimeoutOrNull(15000L) {
-            suspendCancellableCoroutine { continuation ->
-                val view = ensureView()
-                val token = ++generation
-                loadCallback = changed
-                navigationCallback = navigate
-                var finished = false
-                val finish: (String) -> Unit = { snapshot ->
-                    if (!finished && token == generation) {
-                        finished = true
-                        if (continuation.isActive) continuation.resume(snapshot)
-                    }
-                }
-                pageFinishedCallback = {
-                    if (token == generation) {
-                        view.evaluateJavascript(INSTALL_OBSERVER) {
-                            view.evaluateJavascript(SNAPSHOT) { encoded ->
-                                val snapshot = decodeJsString(encoded) ?: html
-                                finish(snapshot)
-                            }
-                        }
-                    }
-                }
-                continuation.invokeOnCancellation {
-                    if (token == generation) {
-                        generation++
-                        pageFinishedCallback = null
-                    }
-                }
-                view.loadDataWithBaseURL(baseUrl, html, "text/html", "UTF-8", null)
-            }
-        } ?: html
-    }
-
-    fun dispatchTap(xCss: Float, yCss: Float) {
-        val x = xCss.coerceAtLeast(0f).toString()
-        val y = yCss.coerceAtLeast(0f).toString()
-        webView?.evaluateJavascript(
-            "(function(){window.scrollTo(0,Math.max(0,$y-window.innerHeight/2));" +
-                "var e=document.elementFromPoint($x,$y-window.scrollY);if(!e)return;" +
-                "var ev=new MouseEvent('click',{bubbles:true,cancelable:true,view:window});" +
-                "var allowed=e.dispatchEvent(ev);if(allowed){var a=e.closest&&e.closest('a[href]');" +
-                "if(a)LiteHost.navigate(a.href);}if(e.focus)e.focus();})();",
-            null
-        )
-    }
-
-    fun destroy() {
-        generation++
-        webView?.apply {
-            stopLoading()
-            removeJavascriptInterface("LiteHost")
-            destroy()
-        }
-        webView = null
-        loadCallback = null
-        navigationCallback = null
-        pageFinishedCallback = null
-    }
-
-    private fun decodeJsString(value: String?): String? = runCatching {
-        value?.let { org.json.JSONTokener(it).nextValue() as? String }
-    }.getOrNull()
-
-    companion object {
-        private const val SNAPSHOT =
-            "window.__liteSnapshot ? window.__liteSnapshot() : (document.documentElement ? document.documentElement.outerHTML : '')"
-        private const val INSTALL_OBSERVER = """(function(){
-            if(window.__liteObserver)return;
-            window.__liteObserver=true;
-            window.__liteSnapshot=function(){
-                if(!document.documentElement)return '';
-                var source=document.documentElement, clone=source.cloneNode(true);
-                var props=['display','position','top','right','bottom','left','inset','box-sizing','width','min-width','max-width','height','min-height','max-height','margin-top','margin-right','margin-bottom','margin-left','padding-top','padding-right','padding-bottom','padding-left','color','background','background-color','background-image','background-size','background-position','background-repeat','border-top-width','border-right-width','border-bottom-width','border-left-width','border-top-color','border-right-color','border-bottom-color','border-left-color','border-radius','border-width','border-color','box-shadow','opacity','overflow','overflow-x','overflow-y','font-family','font-size','font-weight','font-style','line-height','letter-spacing','text-align','text-transform','white-space','visibility','z-index','flex-direction','flex-wrap','flex-grow','flex-shrink','flex-basis','justify-content','align-items','align-self','gap','row-gap','column-gap','grid-template-columns','grid-template-rows','grid-column','grid-row','grid-column-start','grid-column-end','grid-row-start','grid-row-end','justify-items','align-content','place-items','font-variation-settings','grid-auto-flow','grid-auto-columns','grid-auto-rows','transform'];
-                function walk(a,b){
-                    var ac=Array.prototype.slice.call(a.childNodes),bc=Array.prototype.slice.call(b.childNodes);
-                    if(a.nodeType===1){
-                        var cs=getComputedStyle(a),pairs=[];
-                        for(var i=0;i<props.length;i++){var v=cs.getPropertyValue(props[i]);if(v&&v!=='initial'&&v!=='normal')pairs.push(props[i]+':'+v);}
-                        b.setAttribute('style',pairs.join(';'));
-                        ['::before','::after'].forEach(function(pseudo){
-                            var ps=getComputedStyle(a,pseudo),content=ps.content;
-                            if(content&&content!=='none'&&content!=='normal'){
-                                var value=content;if((value[0]==='\"'&&value[value.length-1]==='\"')||(value[0]==="'"&&value[value.length-1]==="'"))value=value.slice(1,-1);
-                                var el=document.createElement('span'),st=[];
-                                for(var j=0;j<props.length;j++){var pv=ps.getPropertyValue(props[j]);if(pv&&pv!=='initial'&&pv!=='normal')st.push(props[j]+':'+pv);}
-                                el.setAttribute('style',st.join(';'));el.setAttribute('data-lite-pseudo',pseudo);el.textContent=value;
-                                if(pseudo==='::before')b.insertBefore(el,b.firstChild);else b.appendChild(el);
-                            }
-                        });
-                    }
-                    var limit=Math.min(ac.length,bc.length);for(var k=0;k<limit;k++)walk(ac[k],bc[k]);
-                }
-                walk(source,clone);return clone.outerHTML;
-            };
-            var timer=0,send=function(){clearTimeout(timer);timer=setTimeout(function(){if(window.LiteHost&&document.documentElement)LiteHost.domChanged(window.__liteSnapshot());},80);};
-            var start=function(){if(!document.documentElement)return;new MutationObserver(send).observe(document.documentElement,{subtree:true,childList:true,attributes:true,characterData:true});document.addEventListener('input',send,true);document.addEventListener('change',send,true);document.addEventListener('click',function(){setTimeout(send,0);},true);};
-            if(document.documentElement)start();else document.addEventListener('DOMContentLoaded',start,{once:true});
-        })();"""
     }
 }
 
@@ -381,7 +210,7 @@ private fun BrowserScreen(
     hasJavaScript: () -> Boolean,
     nativeEngineError: String?,
     executeJavaScript: suspend (String, String, (String) -> Unit, (String) -> Unit) -> String,
-    dispatchTap: (Float, Float) -> Unit,
+    dispatchTap: (Float, Float, String, Int) -> Pair<String, String>,
     darkMode: Boolean,
     accent: Long,
     onDarkModeChange: (Boolean) -> Unit,
@@ -674,7 +503,7 @@ private fun BrowserScreen(
             Modifier
                 .fillMaxSize()
                 .padding(padding)
-                .padding(horizontal = 6.dp)
+                .fillMaxWidth()
         ) {
             if (incognito) {
                 Text(
@@ -757,10 +586,19 @@ private fun BrowserScreen(
                                 .pointerInput(pageHtml, viewportWidth) {
                                     detectTapGestures { offset ->
                                         val cssScale = density.density.coerceAtLeast(1f)
-                                        dispatchTap(
+                                        val (changedHtml, destination) = dispatchTap(
                                             offset.x / cssScale,
-                                            (offset.y + scrollState.value) / cssScale
+                                            (offset.y + scrollState.value) / cssScale,
+                                            pageHtml,
+                                            viewportWidth
                                         )
+                                        if (changedHtml != pageHtml) pageHtml = changedHtml
+                                        if (destination.isNotBlank()) {
+                                            val resolved = runCatching {
+                                                URL(URL(currentUrl), destination).toString()
+                                            }.getOrDefault(destination)
+                                            navigate(resolved)
+                                        }
                                     }
                                 }
                         ) {

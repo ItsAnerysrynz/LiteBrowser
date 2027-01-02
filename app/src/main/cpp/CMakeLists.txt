@@ -15,6 +15,10 @@ else()
     option(LITE_WITH_FREETYPE "Build vendored FreeType" OFF)
 endif()
 
+if(LITE_WITH_QUICKJS AND NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/external/quickjs/CMakeLists.txt")
+    message(FATAL_ERROR "QuickJS is missing. Initialize submodules with: git submodule update --init --recursive")
+endif()
+
 if(LITE_WITH_QUICKJS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/external/quickjs/CMakeLists.txt")
     set(QJS_BUILD_LIBC OFF CACHE BOOL "" FORCE)
     set(QJS_ENABLE_INSTALL OFF CACHE BOOL "" FORCE)

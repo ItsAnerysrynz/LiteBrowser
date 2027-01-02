@@ -82,6 +82,8 @@ int main(void) {
  assert(dom_set_text_content(copy,"updated"));
  content=dom_text_content(copy); assert(content&&strcmp(content,"updated")==0); free(content);
  assert(dom_remove_attribute(copy,"aria-label"));
+ char *serialized=dom_serialize(root);assert(serialized&&strstr(serialized,"<main id=\"app\" data-mode=\"fast\">"));
+ assert(strstr(serialized,"<p class=\"copy\">updated</p>"));free(serialized);
  dom_free(root);
 
 

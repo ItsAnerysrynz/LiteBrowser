@@ -588,6 +588,54 @@ char *dom_text_content(const Node *node) {
     text_append(node, &buf, &len, &cap);
     return buf;
 }
+static int serialize_reserve(char **buf, size_t *len, size_t *cap, size_t add) {
+    if (add > SIZE_MAX - *len - 1) return 0;
+    size_t need = *len + add + 1;
+    if (need <= *cap) return 1;
+    size_t next = *cap ? *cap : 128;
+    while (next < need) { if (next > SIZE_MAX / 2) return 0; next *= 2; }
+    char *p = realloc(*buf, next);
+    if (!p) return 0;
+    *buf = p; *cap = next; return 1;
+}
+static int serialize_add(char **buf, size_t *len, size_t *cap, const char *s) {
+    size_t n = strlen(s);
+    if (!serialize_reserve(buf, len, cap, n)) return 0;
+    memcpy(*buf + *len, s, n); *len += n; (*buf)[*len] = 0; return 1;
+}
+static int serialize_escaped(char **buf, size_t *len, size_t *cap, const char *s, int attr) {
+    for (; s && *s; s++) {
+        const char *r = NULL;
+        if (*s == '&') r = "&amp;"; else if (*s == '<') r = "&lt;";
+        else if (*s == '>') r = "&gt;"; else if (attr && *s == '"') r = "&quot;";
+        if (r) { if (!serialize_add(buf, len, cap, r)) return 0; }
+        else { if (!serialize_reserve(buf, len, cap, 1)) return 0; (*buf)[(*len)++] = *s; (*buf)[*len] = 0; }
+    }
+    return 1;
+}
+static int serialize_node(const Node *n, char **buf, size_t *len, size_t *cap) {
+    if (!n) return 1;
+    if (!strcmp(n->tag, "#text")) return serialize_escaped(buf, len, cap, n->text ? n->text : "", 0);
+    if (!serialize_add(buf, len, cap, "<") || !serialize_add(buf, len, cap, n->tag)) return 0;
+    for (const LiteAttr *a = n->attributes; a; a = a->next) {
+        if (!serialize_add(buf, len, cap, " ") || !serialize_add(buf, len, cap, a->name) ||
+            !serialize_add(buf, len, cap, "=\"") || !serialize_escaped(buf, len, cap, a->value, 1) ||
+            !serialize_add(buf, len, cap, "\"")) return 0;
+    }
+    if (is_void(n->tag)) return serialize_add(buf, len, cap, ">");
+    if (!serialize_add(buf, len, cap, ">")) return 0;
+    for (const Node *c = n->first; c; c = c->next) if (!serialize_node(c, buf, len, cap)) return 0;
+    return serialize_add(buf, len, cap, "</") && serialize_add(buf, len, cap, n->tag) && serialize_add(buf, len, cap, ">");
+}
+char *dom_serialize(const Node *node) {
+    char *buf = calloc(1, 1); size_t len = 0, cap = 1;
+    if (!buf) return NULL;
+    if (node && !strcmp(node->tag, "document")) {
+        for (const Node *c = node->first; c; c = c->next) if (!serialize_node(c, &buf, &len, &cap)) { free(buf); return NULL; }
+    } else if (!serialize_node(node, &buf, &len, &cap)) { free(buf); return NULL; }
+    return buf;
+}
+
 int dom_set_text_content(Node *node, const char *text) {
     if (!node)
         return 0;

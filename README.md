@@ -21,12 +21,13 @@ Open the project in Android Studio and build the `app` configuration, or run `gr
 ## Rendering architecture
 
 1. Kotlin fetches the page HTML and inlines a bounded number of external `rel=stylesheet` files.
-2. A hidden Android System WebView executes page JavaScript and supplies DOM/CSSOM information. It is not used to paint the visible page.
-3. The hidden DOM snapshot copies resolved computed CSS values into inline style attributes. It also serializes simple textual `::before` / `::after` content.
-4. The native C engine parses the HTML and CSS, performs its supported layout subset, and rasterizes the visible page into an Android `Bitmap`.
-5. Jetpack Compose displays that bitmap.
+2. QuickJS is the JavaScript engine and is compiled into the native library when its Git submodule is present. No Android WebView is created or used.
+3. The native C engine parses the HTML and CSS, performs its supported layout subset, and rasterizes the visible page into an Android `Bitmap`.
+4. Jetpack Compose displays that bitmap. Anchor taps are resolved against the native layout tree and navigated by the Kotlin browser controller.
 
-The native renderer remains the visible page renderer. The hidden WebView is used for JavaScript, DOM, resource loading, and computed-style resolution only.
+Inline scripts execute in QuickJS against the native DOM tree. The bridge now supports element/text creation, selector lookup, attributes, textContent/innerHTML, appendChild/removeChild/insertBefore, and event listener registration/removal/dispatch with capture, bubbling, and once options. The current browser-global surface includes window, document.body/documentElement/readyState, navigator, console, location, Event, and per-document in-memory localStorage/sessionStorage objects. After script execution, the mutated native DOM is serialized back to HTML and passed to the native renderer.
+
+This remains a deliberately small browser API subset, not a standards-complete browser engine. CSSOM/style declaration objects, network fetch/XHR, real asynchronous timers, persistent storage across page loads, full URL/History APIs, and native user-input dispatch to retained JS listeners are not implemented yet. Listener callbacks run during the same QuickJS document execution/dispatch lifetime; the JS context is not retained between separate native calls.
 
 ## Native CSS/layout support in this source
 
@@ -86,3 +87,21 @@ Expected output: `LITE engine smoke test: PASS`.
 - Private browsing does not add new visits to local history.
 
 The project is experimental and is not a secure replacement for a fully featured browser.
+
+
+### Clone with native dependencies
+
+Lite Browser uses QuickJS for its JavaScript engine and FreeType for font support. Clone the repository with its submodules so these native dependencies are present:
+
+```bash
+git clone --recurse-submodules <repository-url>
+```
+
+If the repository was already cloned, initialize the dependencies with:
+
+```bash
+git submodule update --init --recursive
+```
+
+The Android build intentionally fails with a clear CMake error when QuickJS is missing instead of silently producing an APK that reports JavaScript as unavailable.
+
